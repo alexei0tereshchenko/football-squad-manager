@@ -4,3 +4,4 @@ CREATE TABLE players (
                         last_name VARCHAR(255) NOT NULL,
                         telegram_username VARCHAR(255)
 );
+CREATE UNIQUE INDEX idx_players_telegram_username ON players (telegram_username);

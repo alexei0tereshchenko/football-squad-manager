@@ -94,7 +94,7 @@ Unit tests for domain types do not require Spring context or Docker (for example
 Module and integration tests use @ApplicationModuleTest / Spring Boot tests with Testcontainers
 PostgreSQL via @ServiceConnection.
 
-ModularityTests calls ApplicationModules.of(FootballSquadManagerApplication.class).verify() and
+ModularityTest calls ApplicationModules.of(FootballSquadManagerApplication.class).verify() and
 must stay green.
 
 ## Deployment topology (current)
