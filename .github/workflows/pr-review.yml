@@ -27,6 +27,14 @@ jobs:
         run: |
           echo "OPENCODE_API_KEY=$OPENCODE_API_KEY" >> $GITHUB_ENV
 
+      - name: Debug OpenCode CLI
+        env:
+          OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
+        run: |
+          opencode --version
+          opencode run --help
+          opencode models | head -50
+
       - name: Run AI review
         id: review
         env:
