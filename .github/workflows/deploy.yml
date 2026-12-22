@@ -1,7 +1,9 @@
 name: CD — Deploy to Laptop
 
 on:
-  push:
+  workflow_run:
+    workflows: ["CI — Build & Publish"]
+    types: [completed]
     branches: [main]
   workflow_dispatch:
 
@@ -15,6 +17,7 @@ concurrency:
 
 jobs:
   deploy:
+    if: ${{ github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success' }}
     runs-on: [self-hosted, local, deploy]
     steps:
       - name: Trust workspace for Git
