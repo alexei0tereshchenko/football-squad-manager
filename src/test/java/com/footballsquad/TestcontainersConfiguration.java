@@ -1,4 +1,4 @@
-package by.tsiareshchanka.football;
+package com.footballsquad;
 
 import org.springframework.boot.test.context.TestConfiguration;
 import org.springframework.boot.testcontainers.service.connection.ServiceConnection;
