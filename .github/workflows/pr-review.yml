@@ -27,44 +27,44 @@ jobs:
         run: npm install -g @opencode/cli@2.6.7
 
       - name: Run AI review
+        id: review
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
-          OPENCODE_MODEL: ${{ vars.OPENCODE_MODEL || 'opencode/big-pickle' }}
+          OPENCODE_MODELS: ${{ vars.OPENCODE_MODELS || 'opencode/deepseek-v4.1-flash-free,opencode/mimo-v2.6-flash-free,opencode/flint-v1.1-free,opencode/big-pickle' }}
         run: |
           set -euo pipefail
 
           gh pr diff "${{ github.event.pull_request.number }}" > /tmp/pr.diff
           echo "diff bytes: $(wc -c < /tmp/pr.diff)"
-          if [ "$(wc -c < /tmp/pr.diff)" -gt 120000 ]; then
-            printf '\n\n> ⚠️ Diff was truncated to 120 KB; review may be incomplete.\n' >> /tmp/review.md
-          fi
-
           head -c 120000 /tmp/pr.diff > /tmp/pr-truncated.diff
 
-          set +e
-          opencode run \
-            --standalone \
-            --archived \
-            --model "$OPENCODE_MODEL" \
-            --file /tmp/pr-truncated.diff \
-            "The attached file is a git diff of a pull request for a Java/Spring Boot project. Review it for bugs, code quality issues, missing tests, and security problems. Reply in concise Markdown. Do not modify any files." \
-            > /tmp/review.md 2> /tmp/review.err
-          status=$?
-          set -e
+          IFS=',' read -ra MODELS <<< "$OPENCODE_MODELS"
+          status=1
+          for model in "${MODELS[@]}"; do
+            model="$(echo "$model" | xargs)"
+            echo "Trying model: $model"
+            set +e
+            opencode run \
+              --standalone \
+              --archived \
+              --model "$model" \
+              --file /tmp/pr-truncated.diff \
+              "The attached file is a git diff of a pull request for a Java/Spring Boot project. Review it for bugs, code quality issues, missing tests, and security problems. Reply in concise Markdown. Do not modify any files." \
+              > /tmp/review.md 2> /tmp/review.err
+            status=$?
+            set -e
 
-          echo "opencode exit=$status"
-          echo "--- stderr (first 50 lines) ---"
-          head -n 50 /tmp/review.err || true
-          echo "--- stdout (first 100 lines) ---"
-          head -n 100 /tmp/review.md || true
+            if [ "$status" -eq 0 ] && [ -s /tmp/review.md ]; then
+              echo "Model $model succeeded"
+              break
+            fi
+            echo "Model $model failed (exit=$status)"
+            head -n 20 /tmp/review.err || true
+          done
 
-          if [ "$status" -ne 0 ]; then
-            echo "OpenCode failed with exit code $status"
-            exit 1
-          fi
-          if [ ! -s /tmp/review.md ]; then
-            echo "OpenCode produced empty output"
+          if [ "$status" -ne 0 ] || [ ! -s /tmp/review.md ]; then
+            echo "All models failed"
             exit 1
           fi
 
