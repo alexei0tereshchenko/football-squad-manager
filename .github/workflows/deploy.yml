@@ -18,7 +18,7 @@ jobs:
     runs-on: [self-hosted, local, deploy]
     steps:
       - name: Trust workspace for Git
-        shell: pwsh
+        shell: powershell
         run: |
           $workspace = "${{ github.workspace }}" -replace '\\', '/'
           git config --system --add safe.directory $workspace
@@ -33,7 +33,7 @@ jobs:
           password: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Deploy with Docker Compose
-        shell: pwsh
+        shell: powershell
         run: |
           Set-Location "D:\projects\football-squad-manager"
           docker compose -f docker-compose.deploy.yml pull
