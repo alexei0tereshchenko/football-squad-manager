@@ -10,6 +10,7 @@ permissions:
 
 jobs:
   review:
+    if: github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -21,36 +22,48 @@ jobs:
       - name: Install OpenCode CLI
         run: npm install -g @opencode/cli@latest
 
-      - name: Authenticate OpenCode
-        env:
-          OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
-        run: |
-          echo "OPENCODE_API_KEY=$OPENCODE_API_KEY" >> $GITHUB_ENV
-
-      - name: Debug OpenCode CLI
-        env:
-          OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
-        run: |
-          opencode --version
-          opencode run --help
-          opencode models | head -50
-
       - name: Run AI review
-        id: review
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
+          OPENCODE_MODEL: ${{ vars.OPENCODE_MODEL || 'opencode/big-pickle' }}
         run: |
+          set -euo pipefail
+
           gh pr diff ${{ github.event.pull_request.number }} > /tmp/pr.diff
-          PROMPT="Review this pull request diff. Check for bugs, code quality issues, and missing tests. Output a concise review."
-          opencode run --standalone --agent plan "$PROMPT" < /tmp/pr.diff > /tmp/review.md 2>/tmp/review.err || true
-          cat /tmp/review.md
+          echo "diff bytes: $(wc -c < /tmp/pr.diff)"
+
+          # Ограничиваем размер, чтобы не упереться в контекст модели
+          head -c 120000 /tmp/pr.diff > /tmp/pr-truncated.diff
+
+          set +e
+          opencode run \
+            --standalone \
+            --archived \
+            --model "$OPENCODE_MODEL" \
+            --file /tmp/pr-truncated.diff \
+            "The attached file is a git diff of a pull request for a Java/Spring Boot project. Review it for bugs, code quality issues, missing tests, and security problems. Reply in concise Markdown. Do not modify any files." \
+            > /tmp/review.md 2> /tmp/review.err
+          status=$?
+          set -e
+
+          echo "opencode exit=$status"
+          echo "--- stderr (first 50 lines) ---"
+          head -n 50 /tmp/review.err || true
+          echo "--- stdout (first 100 lines) ---"
+          head -n 100 /tmp/review.md || true
+
+          if [ "$status" -ne 0 ]; then
+            echo "OpenCode failed with exit code $status"
+            exit 1
+          fi
+          if [ ! -s /tmp/review.md ]; then
+            echo "OpenCode produced empty output"
+            exit 1
+          fi
 
       - name: Post review comment
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          if [ -s /tmp/review.md ]; then
-            gh pr comment ${{ github.event.pull_request.number }} --body-file /tmp/review.md
-          else
-            echo "Review output is empty, skipping comment."
-          fi
+          gh pr comment ${{ github.event.pull_request.number }} --body-file /tmp/review.md
