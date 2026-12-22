@@ -16,8 +16,11 @@ jobs:
   review:
     if: github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       - uses: actions/setup-node@v4
         with:
@@ -26,18 +29,30 @@ jobs:
       - name: Install OpenCode CLI
         run: npm install -g @opencode/cli@2.6.7
 
-      - name: Run AI review
-        id: review
+      - name: Fetch pull request diff
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          set -euo pipefail
+
+          gh pr diff "$PR_NUMBER" > /tmp/pr.diff
+          bytes="$(wc -c < /tmp/pr.diff)"
+          echo "diff bytes: $bytes"
+          if [ "$bytes" -gt 120000 ]; then
+            head -c 120000 /tmp/pr.diff > /tmp/pr-truncated.diff
+            printf '\n\n> **Warning:** Diff truncated to 120 KB; review may be incomplete.\n' > /tmp/truncated-warning.md
+          else
+            cp /tmp/pr.diff /tmp/pr-truncated.diff
+            : > /tmp/truncated-warning.md
+          fi
+
+      - name: Run AI review
+        env:
           OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
           OPENCODE_MODELS: ${{ vars.OPENCODE_MODELS || 'opencode/deepseek-v4.1-flash-free,opencode/mimo-v2.6-flash-free,opencode/flint-v1.1-free,opencode/big-pickle' }}
         run: |
           set -euo pipefail
-
-          gh pr diff "${{ github.event.pull_request.number }}" > /tmp/pr.diff
-          echo "diff bytes: $(wc -c < /tmp/pr.diff)"
-          head -c 120000 /tmp/pr.diff > /tmp/pr-truncated.diff
 
           IFS=',' read -ra MODELS <<< "$OPENCODE_MODELS"
           status=1
@@ -71,5 +86,9 @@ jobs:
       - name: Post review comment
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
         run: |
-          gh pr comment "${{ github.event.pull_request.number }}" --body-file /tmp/review.md
+          set -euo pipefail
+
+          cat /tmp/truncated-warning.md >> /tmp/review.md
+          gh pr comment "$PR_NUMBER" --body-file /tmp/review.md

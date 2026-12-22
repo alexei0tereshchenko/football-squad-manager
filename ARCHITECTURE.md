@@ -99,7 +99,7 @@ must stay green.
 
 ## Deployment topology (current)
 
-Local development: compose.yaml starts PostgreSQL 16 on a fixed host port 5432:5432.
+Local development: compose.yaml starts PostgreSQL 16 on a fixed loopback host port 127.0.0.1:5432:5432.
 Credentials come from .env (POSTGRES_DB, POSTGRES_USER, POSTGRES_PASSWORD), which is
 gitignored. The application can be run locally with Maven or from the IDE.
 

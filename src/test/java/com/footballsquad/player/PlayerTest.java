@@ -72,4 +72,38 @@ class PlayerTest {
         var player = new Player(UUID.randomUUID(), "Erling", "Haaland", "   ");
         assertThat(player.telegramUsername()).isNull();
     }
+
+    @Test
+    void shouldAcceptTelegramUsernameAtLengthBoundaries() {
+        assertThat(new Player(UUID.randomUUID(), "Erling", "Haaland", "abcde").telegramUsername())
+                .isEqualTo("abcde");
+        assertThat(new Player(UUID.randomUUID(), "Erling", "Haaland", "a" + "b".repeat(31)).telegramUsername())
+                .isEqualTo("a" + "b".repeat(31));
+    }
+
+    @Test
+    void shouldRejectTelegramUsernameOfFourAndThirtyThreeCharacters() {
+        assertThatThrownBy(() -> new Player(UUID.randomUUID(), "Erling", "Haaland", "abcd"))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> new Player(UUID.randomUUID(), "Erling", "Haaland", "a" + "b".repeat(32)))
+                .isInstanceOf(IllegalArgumentException.class);
+    }
+
+    @Test
+    void shouldAcceptNamesOfLength255() {
+        var name = "a".repeat(255);
+        var player = new Player(UUID.randomUUID(), name, name, null);
+
+        assertThat(player.firstName()).isEqualTo(name);
+        assertThat(player.lastName()).isEqualTo(name);
+    }
+
+    @Test
+    void shouldRejectNamesLongerThan255() {
+        var tooLong = "a".repeat(256);
+        assertThatThrownBy(() -> new Player(UUID.randomUUID(), tooLong, "Haaland", null))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> new Player(UUID.randomUUID(), "Erling", tooLong, null))
+                .isInstanceOf(IllegalArgumentException.class);
+    }
 }

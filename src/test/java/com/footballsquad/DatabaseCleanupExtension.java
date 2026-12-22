@@ -18,7 +18,9 @@ public class DatabaseCleanupExtension implements BeforeEachCallback, Ordered {
 
     @Override
     public void beforeEach(ExtensionContext context) {
-        if (!context.getRequiredTestClass().getPackageName().startsWith("com.footballsquad.player")) {
+        var packageName = context.getRequiredTestClass().getPackageName();
+        if (!packageName.equals("com.footballsquad.player")
+                && !packageName.startsWith("com.footballsquad.player.")) {
             return;
         }
         ApplicationContext applicationContext;
@@ -30,6 +32,6 @@ public class DatabaseCleanupExtension implements BeforeEachCallback, Ordered {
         if (!applicationContext.containsBean("dataSource")) {
             return;
         }
-        new JdbcTemplate(applicationContext.getBean(DataSource.class)).execute("TRUNCATE TABLE players");
+        new JdbcTemplate(applicationContext.getBean(DataSource.class)).execute("TRUNCATE TABLE players CASCADE");
     }
 }

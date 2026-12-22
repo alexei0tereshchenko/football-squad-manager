@@ -23,15 +23,18 @@
 - Use `@ApplicationModuleTest` for module-level tests; use `Scenario` from Spring Modulith to assert published domain events.
 - Unit tests for domain types (for example `PlayerTest`) must not require Spring context or Docker.
 - `spring-boot-docker-compose` is on the runtime classpath, so `spring-boot:run` may start `compose.yaml` and requires Docker plus `POSTGRES_DB`, `POSTGRES_USER`, `POSTGRES_PASSWORD` env vars. `.env` is gitignored.
-- Testcontainers config is imported per test class with `@Import(TestcontainersConfiguration.class)`; add this to new integration tests.
+- Datasource settings are not defined in `application.properties`: local runs rely on Spring Boot Docker Compose, deployment supplies `SPRING_DATASOURCE_URL` / `SPRING_DATASOURCE_USERNAME` / `SPRING_DATASOURCE_PASSWORD`, and tests use Testcontainers `@ServiceConnection`.
+- Testcontainers config is imported per test class with `@Import(TestcontainersConfiguration.class)`; reuse the public `TestcontainersConfiguration` instead of starting new containers. `DatabaseCleanupExtension` truncates `players` before player-module tests via JUnit extension auto-detection.
+- Telegram usernames are unique (`V2__add_unique_telegram_username_index.sql`, multiple `NULL`s allowed); duplicates are rejected by `PlayerService` and translated from unique-constraint race failures to `DuplicateTelegramUsernameException`.
+- `PlayerCreatedEvent` is published only after commit; `PlayerService.create` is transactional.
 
 ## Naming and packaging quirks
 - Artifact and Spring app name use the intentional-looking spelling `football-squad-manager` in `pom.xml` and `application.properties`; do not "fix" it casually.
 
 ## Local development
-- Local PostgreSQL is started via `docker compose` (`compose.yaml`) and is intentionally mapped to a fixed host port: `5432:5432`.
-- Do not change this to an ephemeral host port; local tooling and developers may rely on `localhost:5432`.
-- Database credentials are provided via `.env` (`POSTGRES_DB`, `POSTGRES_USER`, `POSTGRES_PASSWORD`); never hardcode credentials in `compose.yaml` or source code.
+- Local PostgreSQL is started via `docker compose` (`compose.yaml`) and is intentionally mapped to a fixed loopback host port: `127.0.0.1:5432:5432`.
+- Do not change this to an ephemeral host port or expose it on all interfaces; local tooling and developers rely on `127.0.0.1:5432`.
+- Database credentials are provided via `.env` (`POSTGRES_DB`, `POSTGRES_USER`, `POSTGRES_PASSWORD`); never hardcode credentials in `compose.yaml` or source code. The main `application.properties` contains no datasource defaults.
 - Tests use Testcontainers with `@ServiceConnection` and must not depend on the host-mapped Postgres port.
 
 ## CI/CD

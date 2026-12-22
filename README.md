@@ -21,8 +21,8 @@ It is also an engineering playground for patterns that matter at scale: **idempo
 
 ## Current status
 
-- `player` module is implemented: player profiles, optional Telegram username, `PlayerService`,
-  `PlayerCreatedEvent`, Flyway-managed schema.
+- `player` module is implemented: player profiles, unique optional Telegram username, `PlayerService`,
+  `PlayerCreatedEvent` (published after transaction commit), Flyway-managed schema.
 - CI builds and tests the project and publishes a Docker image to GHCR.
 - CD deploys the image to a local Windows machine through a self-hosted GitHub Actions runner using
   Docker Compose.
@@ -127,7 +127,11 @@ Common commands:
 .\mvnw.cmd test -Dtest=PlayerTest
 ```
 
-Local PostgreSQL is started through compose.yaml on host port 5432.
+Local PostgreSQL is started through compose.yaml on fixed loopback host port 127.0.0.1:5432.
+There are no datasource defaults in `application.properties`: local runs use Spring Boot Docker
+Compose with `.env`, deployment supplies `SPRING_DATASOURCE_URL`,
+`SPRING_DATASOURCE_USERNAME`, and `SPRING_DATASOURCE_PASSWORD`, and tests use Testcontainers
+`@ServiceConnection` via the shared `TestcontainersConfiguration`. Integration tests require Docker.
 
 ## Deployment
 
