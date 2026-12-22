@@ -17,6 +17,11 @@ jobs:
   deploy:
     runs-on: [self-hosted, local, deploy]
     steps:
+      - name: Trust workspace for Git
+        shell: pwsh
+        run: |
+          $workspace = "${{ github.workspace }}" -replace '\\', '/'
+          git config --system --add safe.directory $workspace
       - name: Checkout code
         uses: actions/checkout@v4
 
