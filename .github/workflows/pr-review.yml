@@ -1,18 +1,94 @@
 name: AI PR Review
+
 on:
   pull_request:
     types: [opened, synchronize]
 
 permissions:
-  pull-requests: write
   contents: read
-  issues: write
+  pull-requests: write
+
+concurrency:
+  group: pr-review-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
 
 jobs:
   review:
+    if: github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
-      - uses: minhphu102003/ai-pr-review-action@v0.2.7
         with:
-          opencode_api_key: ${{ secrets.OPENCODE_API_KEY }}
+          persist-credentials: false
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Install OpenCode CLI
+        run: npm install -g @opencode/cli@2.6.7
+
+      - name: Fetch pull request diff
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          set -euo pipefail
+
+          gh pr diff "$PR_NUMBER" > /tmp/pr.diff
+          bytes="$(wc -c < /tmp/pr.diff)"
+          echo "diff bytes: $bytes"
+          if [ "$bytes" -gt 120000 ]; then
+            head -c 120000 /tmp/pr.diff > /tmp/pr-truncated.diff
+            printf '\n\n> **Warning:** Diff truncated to 120 KB; review may be incomplete.\n' > /tmp/truncated-warning.md
+          else
+            cp /tmp/pr.diff /tmp/pr-truncated.diff
+            : > /tmp/truncated-warning.md
+          fi
+
+      - name: Run AI review
+        env:
+          OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
+          OPENCODE_MODELS: ${{ vars.OPENCODE_MODELS || 'opencode/deepseek-v4.1-flash-free,opencode/mimo-v2.6-flash-free,opencode/flint-v1.1-free,opencode/big-pickle' }}
+        run: |
+          set -euo pipefail
+
+          IFS=',' read -ra MODELS <<< "$OPENCODE_MODELS"
+          status=1
+          for model in "${MODELS[@]}"; do
+            model="$(echo "$model" | xargs)"
+            echo "Trying model: $model"
+            set +e
+            timeout 6m opencode run \
+              --standalone \
+              --archived \
+              --model "$model" \
+              --file /tmp/pr-truncated.diff \
+              "The attached file is a git diff of a pull request for a Java/Spring Boot project. Review it for bugs, code quality issues, missing tests, and security problems. Reply in concise Markdown. Do not modify any files." \
+              > /tmp/review.md 2> /tmp/review.err
+            status=$?
+            set -e
+
+            if [ "$status" -eq 0 ] && [ -s /tmp/review.md ]; then
+              echo "Model $model succeeded"
+              break
+            fi
+            echo "Model $model failed (exit=$status)"
+            head -n 20 /tmp/review.err || true
+          done
+
+          if [ "$status" -ne 0 ] || [ ! -s /tmp/review.md ]; then
+            echo "All models failed"
+            exit 1
+          fi
+
+      - name: Post review comment
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          set -euo pipefail
+
+          cat /tmp/truncated-warning.md >> /tmp/review.md
+          gh pr comment "$PR_NUMBER" --body-file /tmp/review.md

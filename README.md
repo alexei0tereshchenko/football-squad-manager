@@ -1,26 +1,56 @@
 # Football Squad Manager
 
-Platform for amateur 5-a-side football teams: Telegram polls for match booking, balanced squad assignment, and player ratings — manual today, AI/video-assisted tomorrow.
+Platform for amateur 5-a-side football teams: Telegram polls for match booking, balanced squad
+assignment, and player ratings — manual today, AI/video-assisted tomorrow.
 
-Built as a **modular monolith** with a documented path to horizontal scaling: virtual sharding, idempotent vote handling, S3-compatible video storage, and k3d-based local deployment.
+Built as a **modular monolith** with a documented path to horizontal scaling: virtual sharding,
+idempotent vote handling, S3-compatible video storage, and k3d-based local deployment.
 
 ---
 
 ## Why this project?
 
-Amateur football runs on chats and spreadsheets. A group of 20 friends plays twice a week — booking a pitch, splitting into balanced teams, and collecting feedback after the game is still manual. This project turns that routine into a small, reliable system.
+Amateur football runs on chats and spreadsheets. A group of 20 friends plays twice a week — booking
+a pitch, splitting into balanced teams, and collecting feedback after the game is still manual. This
+project turns that routine into a small, reliable system.
 
-It is also an engineering playground for patterns that matter at scale: **idempotency**, **sharding**, **event-driven module boundaries**, and **pluggable rating engines**.
+It is also an engineering playground for patterns that matter at scale: **idempotency**, **sharding**,
+**event-driven module boundaries**, and **pluggable rating engines**.
+
+---
+
+## Current status
+
+- `player` module is implemented: player profiles, unique optional Telegram username, `PlayerService`,
+  `PlayerCreatedEvent` (published after transaction commit), Flyway-managed schema.
+- CI builds and tests the project and publishes a Docker image to GHCR.
+- CD deploys the image to a local Windows machine through a self-hosted GitHub Actions runner using
+  Docker Compose.
+- The local deployment is exposed to the internet through Tailscale Funnel.
+- Other modules (`match`, `squad`, `rating`, `telegram`, `storage`, `sharding`, `shared`) are planned
+  and not yet implemented.
+- Sharding, automated backups, S3 storage, and k3d are intentionally deferred.
 
 ---
 
 ## Features
 
+### Implemented
+
+- **Player profiles** — first name, last name, optional Telegram username.
+- **Player domain events** — `PlayerCreatedEvent` for module-to-module integration.
+
+### Planned
+
 - **Telegram-native booking** — create a match, publish a poll, collect votes.
 - **Balanced squad assignment** — assign players to teams based on ratings or simple heuristics.
-- **Player ratings** — start with manual Telegram polls; the `RatingEngine` interface is ready for AI/video-based scoring.
-- **Data portability** — database dumps and S3-compatible video storage are first-class concerns, so the app can move between machines without data loss.
-- **Scale-ready design** — virtual sharding by team, idempotent writes, and a modular monolith that can be decomposed later.
+- **Player ratings** — manual post-match ratings by parameters: finishing, attack progression,
+  defending, and optional goalkeeping. The `RatingEngine` interface is ready for AI/video-based
+  scoring later.
+- **Data portability** — database dumps and S3-compatible video storage are first-class concerns, so
+  the app can move between machines without data loss.
+- **Scale-ready design** — virtual sharding by team, idempotent writes, and a modular monolith that
+  can be decomposed later.
 
 ---
 
@@ -31,12 +61,13 @@ It is also an engineering playground for patterns that matter at scale: **idempo
 | Language / Runtime | Java 21 (LTS) |
 | Framework | Spring Boot 4.2.x |
 | Modularity | Spring Modulith (package-by-module, architecture tests) |
-| Database | PostgreSQL 16 (Flyway migrations) |
+| Database | PostgreSQL 16 (single instance for now; Flyway migrations) |
 | Messaging (in-process) | Spring `ApplicationEventPublisher` → later RabbitMQ/Kafka |
-| Object storage | S3-compatible API — RustFS locally, any S3 provider later |
-| Testing | JUnit 5, Testcontainers (`@ServiceConnection`), REST Assured |
-| CI/CD | GitHub Actions → GHCR → self-hosted runner → k3d |
-| Local Kubernetes | k3d (k3s in Docker) |
+| Object storage | S3-compatible API — planned (RustFS locally, any S3 provider later) |
+| Testing | JUnit 5, Testcontainers (`@ServiceConnection`), Spring Modulith `Scenario` |
+| CI/CD | GitHub Actions → GHCR → self-hosted Windows runner → Docker Compose |
+| External access | Tailscale Funnel (HTTPS) |
+| Local Kubernetes | k3d — planned |
 
 ---
 
@@ -45,17 +76,71 @@ It is also an engineering playground for patterns that matter at scale: **idempo
 ```mermaid
 flowchart LR
     TG([Telegram Platform])
-    
+
     subgraph App [football-squad-manager - Spring Boot]
         direction TB
         T[telegram] --> M[match]
         M --> S[squad]
         S --> R[rating]
+        P[player] --> R
     end
-    
-    DB[(PostgreSQL\nSharded)]
-    S3[(RustFS / S3\nVideo Storage)]
+
+    DB[(PostgreSQL\nsingle instance now)]
+    S3[(RustFS / S3\nvideo storage - planned)]
 
     TG -- "Webhook / Long Polling" --> App
     App -- "State" --> DB
     App -- "Video" --> S3
+```
+
+## Module status
+
+```text
+com.footballsquad
+├── player/     # Implemented
+├── rating/     # Planned
+├── match/      # Planned
+├── squad/      # Planned
+├── telegram/   # Planned
+├── storage/    # Planned
+├── sharding/   # Planned / deferred
+└── shared/     # Planned
+```
+
+## Local development
+
+Prerequisites: Java 21, Docker, and a .env file with:
+
+```env
+POSTGRES_DB=mydatabase
+POSTGRES_USER=myuser
+POSTGRES_PASSWORD=your-password
+```
+
+Common commands:
+
+```powershell
+# Full verification (requires Docker for Testcontainers)
+.\mvnw.cmd -B verify
+
+# Run a single test
+.\mvnw.cmd test -Dtest=PlayerTest
+```
+
+Local PostgreSQL is started through compose.yaml on fixed loopback host port 127.0.0.1:5432.
+There are no datasource defaults in `application.properties`: local runs use Spring Boot Docker
+Compose with `.env`, deployment supplies `SPRING_DATASOURCE_URL`,
+`SPRING_DATASOURCE_USERNAME`, and `SPRING_DATASOURCE_PASSWORD`, and tests use Testcontainers
+`@ServiceConnection` via the shared `TestcontainersConfiguration`. Integration tests require Docker.
+
+## Deployment
+
+CI publishes ghcr.io/alexei0tereshchenko/football-squad-manager:latest on pushes to main.
+
+CD runs on a self-hosted Windows runner after a successful CI run and deploys with
+docker-compose.deploy.yml.
+
+The application listens on port 8080; PostgreSQL is not published to the host in the deployment
+compose file.
+
+External access is provided by Tailscale Funnel over HTTPS.

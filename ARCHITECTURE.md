@@ -1,9 +1,129 @@
-by.tsiareshchanka.football
-├── telegram/          # Telegram adapter: webhook, polls, commands
-├── match/             # Match lifecycle: creation, scheduling, booking polls
-├── squad/             # Team balancing and squad persistence
-├── rating/            # RatingEngine SPI + manual implementation
-├── player/            # Player profiles and ratings
-├── storage/           # VideoStorage abstraction (S3 / local)
-├── sharding/          # ShardRouter, virtual shard mapping
-└── shared/            # Cross-cutting: events, idempotency, config
+# Architecture
+
+## Overview
+
+`football-squad-manager` is a modular monolith built with Spring Boot and Spring Modulith.
+Base package: `com.footballsquad`. Modules are package-by-module; Spring Modulith enforces
+module boundaries and `ModularityTests` verifies them on every build.
+
+Each module exposes a public API in its root package and keeps implementation details in
+`<module>.internal`. Other modules may depend only on public types or domain events; they must
+never reference `<module>.internal` directly.
+
+## Modules
+
+| Module | Status | Responsibility |
+|---|---|---|
+| `player` | Implemented | Player profiles: identity, names, optional Telegram username. Publishes `PlayerCreatedEvent`. |
+| `rating` | Planned | Post-match player ratings. Manual rating first; `RatingEngine` SPI later. |
+| `match` | Planned | Match lifecycle: creation, scheduling, booking polls. |
+| `squad` | Planned | Team balancing and squad persistence. |
+| `telegram` | Planned | Telegram adapter: webhook / polling, commands, polls. |
+| `storage` | Planned | `VideoStorage` abstraction (S3-compatible or local). |
+| `sharding` | Planned / deferred | `ShardRouter` and virtual shard mapping. Not needed for the current single-node setup. |
+| `shared` | Planned | Cross-cutting concerns: events, idempotency, configuration. |
+
+Current package layout:
+
+```text
+com.footballsquad
+├── player/                  # Implemented
+│   ├── Player.java          # Public domain model (record)
+│   ├── CreatePlayerCommand.java
+│   ├── PlayerService.java
+│   ├── PlayerCreatedEvent.java
+│   └── internal/
+│       ├── PlayerEntity.java
+│       └── PlayerRepository.java
+├── match/                   # Planned
+├── squad/                   # Planned
+├── rating/                  # Planned
+├── telegram/                # Planned
+├── storage/                 # Planned
+├── sharding/                # Planned / deferred
+└── shared/                  # Planned
+```
+
+## Domain decisions
+
+No fixed player position. The game is 5-a-side mini-football with rotating goalkeepers, so a
+permanent Position field would be misleading. Player roles are situational.
+
+Ratings are not stored on Player. currentRating is a derived value owned by the rating
+module, not a source-of-truth field in player. This avoids two sources of truth and keeps rating
+history possible.
+
+Manual rating parameters (planned for rating): finishing / attacking implementation,
+attack progression, defending, and goalkeeping. Goalkeeping is optional and applies only when the
+player actually played in goal. Additional parameters should be added only if UX stays manageable
+(9–11 players rated after each match).
+
+Telegram username is optional. Normalization and validation rules live in Player.
+
+Player is a public record; persistence details stay in player.internal. This keeps JPA
+details out of the public module API.
+
+## Persistence
+
+PostgreSQL 16, one database for now.
+
+Schema is managed by Flyway; migrations live in src/main/resources/db/migration.
+
+Hibernate ddl-auto must not be used as the schema source of truth.
+
+Each module owns its tables. Cross-module references use IDs and domain events, not direct JPA
+relationships between module-owned entities.
+
+Sharding is intentionally deferred. A single PostgreSQL instance is sufficient for the current
+scale; sharding, read replicas, and partitioning are future options.
+
+## Domain events
+
+Public events live in the module root package (for example PlayerCreatedEvent).
+
+Listeners should use @ApplicationModuleListener so that event handling runs after transaction
+commit and does not depend on rollback timing.
+
+Module-level tests use @ApplicationModuleTest and Spring Modulith Scenario to assert that
+events are published.
+
+## Testing
+
+Unit tests for domain types do not require Spring context or Docker (for example PlayerTest).
+
+Module and integration tests use @ApplicationModuleTest / Spring Boot tests with Testcontainers
+PostgreSQL via @ServiceConnection.
+
+ModularityTest calls ApplicationModules.of(FootballSquadManagerApplication.class).verify() and
+must stay green.
+
+## Deployment topology (current)
+
+Local development: compose.yaml starts PostgreSQL 16 on a fixed loopback host port 127.0.0.1:5432:5432.
+Credentials come from .env (POSTGRES_DB, POSTGRES_USER, POSTGRES_PASSWORD), which is
+gitignored. The application can be run locally with Maven or from the IDE.
+
+CI: .github/workflows/ci.yml runs mvn -B verify on Ubuntu and publishes the Docker image to
+GHCR on pushes to main.
+
+CD: .github/workflows/deploy.yml runs after successful CI on main via workflow_run on a
+self-hosted Windows runner. It pulls the GHCR image and runs docker-compose.deploy.yml
+(PostgreSQL with a persistent volume, application on port 8080). The deployment compose file
+does not publish the PostgreSQL port to the host.
+
+External access: the local deployment is exposed through Tailscale Funnel over HTTPS.
+
+AI PR review: .github/workflows/pr-review.yml sends PR diffs to OpenCode external models and
+posts the review as a PR comment.
+
+## Planned infrastructure
+
+k3d-based local Kubernetes deployment.
+
+S3-compatible object storage (RustFS locally) for video storage.
+
+Sharding / virtual shard routing.
+
+Automated PostgreSQL backups.
+
+Module-aware Flyway migration layout, if migration volume justifies it.
