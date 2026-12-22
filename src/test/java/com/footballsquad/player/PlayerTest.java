@@ -1,10 +1,12 @@
 package com.footballsquad.player;
 
-import org.junit.jupiter.api.Test;
-
 import java.util.UUID;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
-import static org.assertj.core.api.Assertions.*;
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class PlayerTest {
 
@@ -43,5 +45,31 @@ class PlayerTest {
     void shouldRejectInvalidTelegramUsername() {
         assertThatThrownBy(() -> new Player(UUID.randomUUID(), "Erling", "Haaland", "@bad name!"))
                 .isInstanceOf(IllegalArgumentException.class);
+    }
+
+    @Test
+    void shouldTrimNames() {
+        var player = new Player(UUID.randomUUID(), "  Erling ", " Haaland  ", null);
+        assertThat(player.firstName()).isEqualTo("Erling");
+        assertThat(player.lastName()).isEqualTo("Haaland");
+    }
+
+    @Test
+    void shouldRejectNullId() {
+        assertThatThrownBy(() -> new Player(null, "Erling", "Haaland", null))
+                .isInstanceOf(NullPointerException.class);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"1haaland", "_haaland", "abcd", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "haaland!"})
+    void shouldRejectInvalidTelegram(String username) {
+        assertThatThrownBy(() -> new Player(UUID.randomUUID(), "Erling", "Haaland", username))
+                .isInstanceOf(IllegalArgumentException.class);
+    }
+
+    @Test
+    void shouldNormalizeBlankTelegramToNull() {
+        var player = new Player(UUID.randomUUID(), "Erling", "Haaland", "   ");
+        assertThat(player.telegramUsername()).isNull();
     }
 }

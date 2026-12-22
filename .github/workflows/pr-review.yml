@@ -8,6 +8,10 @@ permissions:
   contents: read
   pull-requests: write
 
+concurrency:
+  group: pr-review-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
 jobs:
   review:
     if: github.event.pull_request.head.repo.full_name == github.repository
@@ -20,7 +24,7 @@ jobs:
           node-version: 22
 
       - name: Install OpenCode CLI
-        run: npm install -g @opencode/cli@latest
+        run: npm install -g @opencode/cli@2.6.7
 
       - name: Run AI review
         env:
@@ -30,10 +34,12 @@ jobs:
         run: |
           set -euo pipefail
 
-          gh pr diff ${{ github.event.pull_request.number }} > /tmp/pr.diff
+          gh pr diff "${{ github.event.pull_request.number }}" > /tmp/pr.diff
           echo "diff bytes: $(wc -c < /tmp/pr.diff)"
+          if [ "$(wc -c < /tmp/pr.diff)" -gt 120000 ]; then
+            printf '\n\n> ⚠️ Diff was truncated to 120 KB; review may be incomplete.\n' >> /tmp/review.md
+          fi
 
-          # Ограничиваем размер, чтобы не упереться в контекст модели
           head -c 120000 /tmp/pr.diff > /tmp/pr-truncated.diff
 
           set +e
@@ -66,4 +72,4 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          gh pr comment ${{ github.event.pull_request.number }} --body-file /tmp/review.md
+          gh pr comment "${{ github.event.pull_request.number }}" --body-file /tmp/review.md

@@ -1,27 +1,47 @@
 # AGENTS.md
 
 ## Project state
-- Spring Boot 4.2.0-SNAPSHOT / Java 21 Maven project, currently a minimal skeleton: one `@SpringBootApplication` and a context-load test.
-- The modules described in `README.md` / `ARCHITECTURE.md` (`telegram`, `match`, `squad`, `rating`, `player`, `storage`, `sharding`, `shared`) are planned, not yet in `src/`. Do not assume those packages exist.
-- There are no Flyway migrations yet (`src/main/resources/db/migration` is absent).
+- Spring Boot 4.2.0-SNAPSHOT / Java 21 Maven project.
+- Base package: `com.footballsquad`.
+- The `player` module is implemented under `com.footballsquad.player` (public API: `Player`, `PlayerService`, `PlayerCreatedEvent`; internal: `PlayerRepository`). Other modules described in `README.md` / `ARCHITECTURE.md` (`telegram`, `match`, `squad`, `rating`, `storage`, `sharding`, `shared`) are planned, not yet in `src/`. Do not assume those packages exist.
+- Flyway is configured; migrations live in `src/main/resources/db/migration`.
 - `pom.xml` parent is a snapshot; the `spring-snapshots` repository in `pom.xml` is required for builds.
+
+## Architecture rules
+- Follow Spring Modulith boundaries: public API in the module root package, implementation details in `<module>.internal`.
+- Other modules may depend only on public types in the module root or on domain events; never reference `<module>.internal` from outside the module.
+- `ModularityTests` must stay green (`ApplicationModules.of(FootballSquadManagerApplication.class).verify()`).
 
 ## Commands
 - Full CI verification (run before finishing): `./mvnw -B verify` (Windows: `.\mvnw.cmd -B verify`).
-- Single test: `./mvnw test -Dtest=FootballSquadManagerApplicationTests` or `-Dtest=Class#method`.
+- Single test: `./mvnw test -Dtest=PlayerTest` or `-Dtest=Class#method`.
 - Build jar without tests: `./mvnw -B package -DskipTests` (matches `Dockerfile`).
 - Run locally with Testcontainers DB: `./mvnw spring-boot:test-run` or run `TestFootballSquadManagerApplication`.
 
 ## Testing / runtime prerequisites
 - Tests are Spring Boot integration tests and require Docker: `TestcontainersConfiguration` starts `postgres:16` via `@ServiceConnection`.
+- Use `@ApplicationModuleTest` for module-level tests; use `Scenario` from Spring Modulith to assert published domain events.
+- Unit tests for domain types (for example `PlayerTest`) must not require Spring context or Docker.
 - `spring-boot-docker-compose` is on the runtime classpath, so `spring-boot:run` may start `compose.yaml` and requires Docker plus `POSTGRES_DB`, `POSTGRES_USER`, `POSTGRES_PASSWORD` env vars. `.env` is gitignored.
 - Testcontainers config is imported per test class with `@Import(TestcontainersConfiguration.class)`; add this to new integration tests.
 
 ## Naming and packaging quirks
 - Artifact and Spring app name use the intentional-looking spelling `football-squad-manager` in `pom.xml` and `application.properties`; do not "fix" it casually.
-- Base package: `com.footballsquad`.
+
+## Local development
+- Local PostgreSQL is started via `docker compose` (`compose.yaml`) and is intentionally mapped to a fixed host port: `5432:5432`.
+- Do not change this to an ephemeral host port; local tooling and developers may rely on `localhost:5432`.
+- Database credentials are provided via `.env` (`POSTGRES_DB`, `POSTGRES_USER`, `POSTGRES_PASSWORD`); never hardcode credentials in `compose.yaml` or source code.
+- Tests use Testcontainers with `@ServiceConnection` and must not depend on the host-mapped Postgres port.
 
 ## CI/CD
 - `.github/workflows/ci.yml`: on PR/push to `main`, runs `mvn -B verify` on Ubuntu, then builds/pushes `ghcr.io/<repo>:latest` and `:<sha>` only on push to `main`.
-- `.github/workflows/deploy.yml`: self-hosted Windows runner, hardcodes checkout/deploy at `D:\projects\football-squad-manager`, pulls `ghcr.io/alexei0tereshchenko/football-squad-manager:latest` via `docker-compose.deploy.yml` (Postgres 16 persisted volume, app on port 8080).
-- `compose.yaml` (local dev) exposes Postgres on port 5432 without a fixed host port; `docker-compose.deploy.yml` is the deployment file and mounts a persistent volume.
+- `.github/workflows/deploy.yml`: runs on `workflow_run` after successful CI on `main`; self-hosted Windows runner, hardcodes deploy at `D:\projects\football-squad-manager`, pulls `ghcr.io/alexei0tereshchenko/football-squad-manager:latest` via `docker-compose.deploy.yml` (Postgres 16 persisted volume, app on port 8080).
+- `.github/workflows/pr-review.yml`: runs OpenCode AI review on pull requests and posts the result as a PR comment.
+- `docker-compose.deploy.yml` is the deployment file and mounts a persistent volume; it must not publish the Postgres port to the host.
+
+## Security and external services
+- The AI PR review workflow (`.github/workflows/pr-review.yml`) sends pull request diffs to OpenCode external models for automated review.
+- This is an accepted trade-off for this public pet project: do not put secrets, credentials, tokens, or sensitive personal data into commits, PR diffs, or comments.
+- Keep `GITHUB_TOKEN` permissions minimal in workflows; do not switch PR review to `pull_request_target` with checkout of untrusted code.
+- Pin external CLI/tool versions in CI (for example, `@opencode/cli@2.6.7`) instead of using `@latest`.

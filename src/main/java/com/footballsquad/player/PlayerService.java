@@ -3,6 +3,7 @@ package com.footballsquad.player;
 import com.footballsquad.player.internal.PlayerEntity;
 import com.footballsquad.player.internal.PlayerRepository;
 import org.springframework.context.ApplicationEventPublisher;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -27,7 +28,16 @@ public class PlayerService {
                 command.lastName(),
                 command.telegramUsername()
         );
-        playerRepository.save(PlayerEntity.from(player));
+        if (player.telegramUsername() != null
+                && playerRepository.existsByTelegramUsername(player.telegramUsername())) {
+            throw new DuplicateTelegramUsernameException(player.telegramUsername());
+        }
+        try {
+            playerRepository.save(PlayerEntity.from(player));
+            playerRepository.flush();
+        } catch (DataIntegrityViolationException exception) {
+            throw new DuplicateTelegramUsernameException(player.telegramUsername(), exception);
+        }
         eventPublisher.publishEvent(new PlayerCreatedEvent(
                 player.id(),
                 player.firstName(),
