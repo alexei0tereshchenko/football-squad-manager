@@ -3,13 +3,14 @@
 ## Project state
 - Spring Boot 4.2.0-SNAPSHOT / Java 21 Maven project.
 - Base package: `com.footballsquad`.
-- The `player` module is implemented under `com.footballsquad.player` (public API: `Player`, `PlayerService`, `PlayerCreatedEvent`; internal: `PlayerRepository`). The `match` module is implemented under `com.footballsquad.match` (public API: `Match`, `MatchStatus`, `CreateMatchCommand`, `MatchService`, `MatchCreatedEvent`, `MatchCancelledEvent`, `MatchNotFoundException`; internal: `MatchEntity`, `MatchRepository`). Planned modules described in `README.md` / `ARCHITECTURE.md` (`telegram`, `squad`, `rating`, `storage`, `sharding`, `shared`) are not yet in `src/`. Do not assume those packages exist.
-- Flyway is configured; migrations live in `src/main/resources/db/migration` and include the `players` and `matches` tables (`V1__create_player_table.sql`, `V2__create_matches_table.sql`).
+- The `player` module is implemented under `com.footballsquad.player` (public API: `Player`, `CreatePlayerCommand`, `PlayerService`, `PlayerCreatedEvent`, `DuplicateTelegramUsernameException`; internal: `PlayerEntity`, `PlayerRepository`). The `match` module is implemented under `com.footballsquad.match` (public API: `Match`, `MatchStatus`, `CreateMatchCommand`, `MatchService`, `MatchCreatedEvent`, `MatchCancelledEvent`, `MatchNotFoundException`; internal: `MatchEntity`, `MatchRepository`). The `rating` module is implemented under `com.footballsquad.rating` (public API: `Rating`, `CreateRatingCommand`, `RatingService`, `RatingSubmittedEvent`, `RatingUpdatedEvent`, `CannotRateCancelledMatchException`; internal: `RatingEntity`, `RatingRepository`). Planned modules described in `README.md` / `ARCHITECTURE.md` (`telegram`, `squad`, `storage`, `sharding`, `shared`) are not yet in `src/`. Do not assume those packages exist.
+- Flyway is configured; migrations live in `src/main/resources/db/migration` and include the `players`, `matches`, `event_publication`, and `ratings` tables (`V1__create_player_table.sql`, `V2__create_matches_table.sql`, `V3__create_event_publication_table.sql`, `V4__create_ratings_table.sql`).
 - `pom.xml` parent is a snapshot; the `spring-snapshots` repository in `pom.xml` is required for builds.
 
 ## Architecture rules
 - Follow Spring Modulith boundaries: public API in the module root package, implementation details in `<module>.internal`.
 - Other modules may depend only on public types in the module root or on domain events; never reference `<module>.internal` from outside the module.
+- `rating` depends on the public `match` API (`MatchService`, `MatchStatus`, `MatchNotFoundException`); it must not reference `com.footballsquad.match.internal`.
 - `ModularityTests` must stay green (`ApplicationModules.of(FootballSquadManagerApplication.class).verify()`).
 
 ## Commands
@@ -24,7 +25,7 @@
 - Unit tests for domain types (for example `PlayerTest`) must not require Spring context or Docker.
 - `spring-boot-docker-compose` is on the runtime classpath, so `spring-boot:run` may start `compose.yaml` and requires Docker plus `POSTGRES_DB`, `POSTGRES_USER`, `POSTGRES_PASSWORD` env vars. `.env` is gitignored.
 - Datasource settings are not defined in `application.properties`: local runs rely on Spring Boot Docker Compose, deployment supplies `SPRING_DATASOURCE_URL` / `SPRING_DATASOURCE_USERNAME` / `SPRING_DATASOURCE_PASSWORD`, and tests use Testcontainers `@ServiceConnection`.
-- Testcontainers config is imported per test class with `@Import(TestcontainersConfiguration.class)`; reuse the public `TestcontainersConfiguration` instead of starting new containers. `DatabaseCleanupExtension` truncates all application tables (excluding `flyway_schema_history`) between tests via JUnit extension auto-detection.
+- Testcontainers config is imported per test class with `@Import(TestcontainersConfiguration.class)`; reuse the public `TestcontainersConfiguration` instead of starting new containers. `DatabaseCleanupExtension` truncates all application tables (including `ratings`, excluding `flyway_schema_history`) between tests via JUnit extension auto-detection.
 - Telegram usernames are unique (`V1__create_player_table.sql`, multiple `NULL`s allowed); duplicates are rejected by `PlayerService` and translated from unique-constraint race failures to `DuplicateTelegramUsernameException`.
 - `PlayerCreatedEvent` is published only after commit; `PlayerService.create` is transactional.
 

@@ -25,12 +25,15 @@ It is also an engineering playground for patterns that matter at scale: **idempo
   `PlayerCreatedEvent` (published after transaction commit), Flyway-managed schema.
 - `match` module is implemented: match lifecycle (create, cancel) with `MatchCreatedEvent` and
   `MatchCancelledEvent`, Flyway-managed schema.
+- `rating` module is implemented: manual post-match ratings with either three outfield parameters or
+  a single goalkeeping parameter, `RatingSubmittedEvent` and `RatingUpdatedEvent`, Flyway-managed
+  schema.
 - CI builds and tests the project and publishes a Docker image to GHCR.
 - CD deploys the image to a local Windows machine through a self-hosted GitHub Actions runner using
   Docker Compose.
 - The local deployment is exposed to the internet through Tailscale Funnel.
-- Other modules (`squad`, `rating`, `telegram`, `storage`, `sharding`, `shared`) are planned
-  and not yet implemented.
+- Other modules (`squad`, `telegram`, `storage`, `sharding`, `shared`) are planned and not yet
+  implemented.
 - Sharding, automated backups, S3 storage, and k3d are intentionally deferred.
 
 ---
@@ -42,14 +45,15 @@ It is also an engineering playground for patterns that matter at scale: **idempo
 - **Player profiles** — first name, last name, optional Telegram username.
 - **Player domain events** — `PlayerCreatedEvent` for module-to-module integration.
 - **Match lifecycle** — create/schedule and cancel matches (manual or via external trigger).
+- **Manual post-match ratings** — other players rate a player using either three outfield
+  parameters (finishing, attack progression, defending) or a single goalkeeping parameter, with
+  an optional comment.
 
 ### Planned
 
 - **Telegram-native booking** — create a match, publish a poll, collect votes.
 - **Balanced squad assignment** — assign players to teams based on ratings or simple heuristics.
-- **Player ratings** — manual post-match ratings by parameters: finishing, attack progression,
-  defending, and optional goalkeeping. The `RatingEngine` interface is ready for AI/video-based
-  scoring later.
+- **AI/video-assisted rating** — pluggable rating engines on top of manual ratings later.
 - **Data portability** — database dumps and S3-compatible video storage are first-class concerns, so
   the app can move between machines without data loss.
 - **Scale-ready design** — virtual sharding by team, idempotent writes, and a modular monolith that
@@ -101,7 +105,7 @@ flowchart LR
 ```text
 com.footballsquad
 ├── player/     # Implemented
-├── rating/     # Planned
+├── rating/     # Implemented
 ├── match/      # Implemented
 ├── squad/      # Planned
 ├── telegram/   # Planned
