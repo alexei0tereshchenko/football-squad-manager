@@ -1,0 +1,20 @@
+package com.footballsquad.match.internal;
+
+import com.footballsquad.match.MatchStatus;
+import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Modifying;
+import org.springframework.data.jpa.repository.Query;
+import org.springframework.data.repository.query.Param;
+
+import java.util.UUID;
+
+public interface MatchRepository extends JpaRepository<MatchEntity, UUID> {
+
+    @Modifying(clearAutomatically = false, flushAutomatically = true)
+    @Query("update MatchEntity e set e.status = :target, e.cancellationReason = :reason "
+            + "where e.id = :id and e.status = :expected")
+    int transitionStatus(@Param("id") UUID id,
+                         @Param("expected") MatchStatus expected,
+                         @Param("target") MatchStatus target,
+                         @Param("reason") String reason);
+}

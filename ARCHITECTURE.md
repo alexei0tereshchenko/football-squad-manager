@@ -16,7 +16,7 @@ never reference `<module>.internal` directly.
 |------------|--------------------|-----------------------------------------------------------------------------------------------|
 | `player`   | Implemented        | Player profiles: identity, names, optional Telegram username. Publishes `PlayerCreatedEvent`. |
 | `rating`   | Planned            | Post-match player ratings. Manual rating first; `RatingEngine` SPI later.                     |
-| `match`    | Planned            | Match lifecycle: creation, scheduling, booking polls.                                         |
+| `match`    | Implemented        | Match lifecycle: creation and cancellation. Publishes `MatchCreatedEvent` and `MatchCancelledEvent`. Scheduling and booking polls are external triggers, not part of this module. |
 | `squad`    | Planned            | Team balancing and squad persistence.                                                         |
 | `telegram` | Planned            | Telegram adapter: webhook / polling, commands, polls.                                         |
 | `storage`  | Planned            | `VideoStorage` abstraction (S3-compatible or local).                                          |
@@ -35,7 +35,17 @@ com.footballsquad
 │   └── internal/
 │       ├── PlayerEntity.java
 │       └── PlayerRepository.java
-├── match/                   # Planned
+├── match/                   # Implemented
+│   ├── Match.java           # Public domain model (record)
+│   ├── MatchStatus.java
+│   ├── CreateMatchCommand.java
+│   ├── MatchService.java
+│   ├── MatchCreatedEvent.java
+│   ├── MatchCancelledEvent.java
+│   ├── MatchNotFoundException.java
+│   └── internal/
+│       ├── MatchEntity.java
+│       └── MatchRepository.java
 ├── squad/                   # Planned
 ├── rating/                  # Planned
 ├── telegram/                # Planned
@@ -63,11 +73,21 @@ Telegram username is optional. Normalization and validation rules live in Player
 Player is a public record; persistence details stay in player.internal. This keeps JPA
 details out of the public module API.
 
+- Match owns only lifecycle (create, cancel). Player participation, squads, votes and ratings belong
+  to other modules.
+- Scheduling and "not enough players" are external triggers; `match` does not count players or run a
+  scheduler.
+- `MatchStatus` currently has `SCHEDULED` and `CANCELLED`; `FINISHED` will be added when rating exists.
+- Cancel is idempotent at the service level; domain `cancel` on an already cancelled match throws
+  `IllegalStateException`.
+
 ## Persistence
 
 PostgreSQL 16, one database for now.
 
-Schema is managed by Flyway; migrations live in src/main/resources/db/migration.
+Schema is managed by Flyway; migrations live in src/main/resources/db/migration. The `players` table
+and the `matches` table are created by Flyway (`V1__create_player_table.sql` and
+`V2__create_matches_table.sql`).
 
 Hibernate ddl-auto must not be used as the schema source of truth.
 
@@ -80,6 +100,7 @@ scale; sharding, read replicas, and partitioning are future options.
 ## Domain events
 
 Public events live in the module root package (for example PlayerCreatedEvent).
+`MatchCreatedEvent` and `MatchCancelledEvent` are public events in `com.footballsquad.match`.
 
 Listeners should use @ApplicationModuleListener so that event handling runs after transaction
 commit and does not depend on rollback timing.
