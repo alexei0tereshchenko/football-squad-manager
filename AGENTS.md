@@ -3,8 +3,8 @@
 ## Project state
 - Spring Boot 4.2.0-SNAPSHOT / Java 21 Maven project.
 - Base package: `com.footballsquad`.
-- The `player` module is implemented under `com.footballsquad.player` (public API: `Player`, `PlayerService`, `PlayerCreatedEvent`; internal: `PlayerRepository`). Other modules described in `README.md` / `ARCHITECTURE.md` (`telegram`, `match`, `squad`, `rating`, `storage`, `sharding`, `shared`) are planned, not yet in `src/`. Do not assume those packages exist.
-- Flyway is configured; migrations live in `src/main/resources/db/migration`.
+- The `player` module is implemented under `com.footballsquad.player` (public API: `Player`, `PlayerService`, `PlayerCreatedEvent`; internal: `PlayerRepository`). The `match` module is implemented under `com.footballsquad.match` (public API: `Match`, `MatchStatus`, `CreateMatchCommand`, `MatchService`, `MatchCreatedEvent`, `MatchCancelledEvent`, `MatchNotFoundException`; internal: `MatchEntity`, `MatchRepository`). Planned modules described in `README.md` / `ARCHITECTURE.md` (`telegram`, `squad`, `rating`, `storage`, `sharding`, `shared`) are not yet in `src/`. Do not assume those packages exist.
+- Flyway is configured; migrations live in `src/main/resources/db/migration` and include the `players` and `matches` tables (`V1__create_player_table.sql`, `V2__create_matches_table.sql`).
 - `pom.xml` parent is a snapshot; the `spring-snapshots` repository in `pom.xml` is required for builds.
 
 ## Architecture rules
@@ -24,8 +24,8 @@
 - Unit tests for domain types (for example `PlayerTest`) must not require Spring context or Docker.
 - `spring-boot-docker-compose` is on the runtime classpath, so `spring-boot:run` may start `compose.yaml` and requires Docker plus `POSTGRES_DB`, `POSTGRES_USER`, `POSTGRES_PASSWORD` env vars. `.env` is gitignored.
 - Datasource settings are not defined in `application.properties`: local runs rely on Spring Boot Docker Compose, deployment supplies `SPRING_DATASOURCE_URL` / `SPRING_DATASOURCE_USERNAME` / `SPRING_DATASOURCE_PASSWORD`, and tests use Testcontainers `@ServiceConnection`.
-- Testcontainers config is imported per test class with `@Import(TestcontainersConfiguration.class)`; reuse the public `TestcontainersConfiguration` instead of starting new containers. `DatabaseCleanupExtension` truncates `players` before player-module tests via JUnit extension auto-detection.
-- Telegram usernames are unique (`V2__add_unique_telegram_username_index.sql`, multiple `NULL`s allowed); duplicates are rejected by `PlayerService` and translated from unique-constraint race failures to `DuplicateTelegramUsernameException`.
+- Testcontainers config is imported per test class with `@Import(TestcontainersConfiguration.class)`; reuse the public `TestcontainersConfiguration` instead of starting new containers. `DatabaseCleanupExtension` truncates all application tables (excluding `flyway_schema_history`) between tests via JUnit extension auto-detection.
+- Telegram usernames are unique (`V1__create_player_table.sql`, multiple `NULL`s allowed); duplicates are rejected by `PlayerService` and translated from unique-constraint race failures to `DuplicateTelegramUsernameException`.
 - `PlayerCreatedEvent` is published only after commit; `PlayerService.create` is transactional.
 
 ## Naming and packaging quirks

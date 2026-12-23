@@ -23,11 +23,13 @@ It is also an engineering playground for patterns that matter at scale: **idempo
 
 - `player` module is implemented: player profiles, unique optional Telegram username, `PlayerService`,
   `PlayerCreatedEvent` (published after transaction commit), Flyway-managed schema.
+- `match` module is implemented: match lifecycle (create, cancel) with `MatchCreatedEvent` and
+  `MatchCancelledEvent`, Flyway-managed schema.
 - CI builds and tests the project and publishes a Docker image to GHCR.
 - CD deploys the image to a local Windows machine through a self-hosted GitHub Actions runner using
   Docker Compose.
 - The local deployment is exposed to the internet through Tailscale Funnel.
-- Other modules (`match`, `squad`, `rating`, `telegram`, `storage`, `sharding`, `shared`) are planned
+- Other modules (`squad`, `rating`, `telegram`, `storage`, `sharding`, `shared`) are planned
   and not yet implemented.
 - Sharding, automated backups, S3 storage, and k3d are intentionally deferred.
 
@@ -39,6 +41,7 @@ It is also an engineering playground for patterns that matter at scale: **idempo
 
 - **Player profiles** — first name, last name, optional Telegram username.
 - **Player domain events** — `PlayerCreatedEvent` for module-to-module integration.
+- **Match lifecycle** — create/schedule and cancel matches (manual or via external trigger).
 
 ### Planned
 
@@ -56,18 +59,18 @@ It is also an engineering playground for patterns that matter at scale: **idempo
 
 ## Tech stack
 
-| Layer | Choice |
-|---|---|
-| Language / Runtime | Java 21 (LTS) |
-| Framework | Spring Boot 4.2.x |
-| Modularity | Spring Modulith (package-by-module, architecture tests) |
-| Database | PostgreSQL 16 (single instance for now; Flyway migrations) |
-| Messaging (in-process) | Spring `ApplicationEventPublisher` → later RabbitMQ/Kafka |
-| Object storage | S3-compatible API — planned (RustFS locally, any S3 provider later) |
-| Testing | JUnit 5, Testcontainers (`@ServiceConnection`), Spring Modulith `Scenario` |
-| CI/CD | GitHub Actions → GHCR → self-hosted Windows runner → Docker Compose |
-| External access | Tailscale Funnel (HTTPS) |
-| Local Kubernetes | k3d — planned |
+| Layer                  | Choice                                                                     |
+|------------------------|----------------------------------------------------------------------------|
+| Language / Runtime     | Java 21 (LTS)                                                              |
+| Framework              | Spring Boot 4.2.x                                                          |
+| Modularity             | Spring Modulith (package-by-module, architecture tests)                    |
+| Database               | PostgreSQL 16 (single instance for now; Flyway migrations)                 |
+| Messaging (in-process) | Spring `ApplicationEventPublisher` → later RabbitMQ/Kafka                  |
+| Object storage         | S3-compatible API — planned (RustFS locally, any S3 provider later)        |
+| Testing                | JUnit 5, Testcontainers (`@ServiceConnection`), Spring Modulith `Scenario` |
+| CI/CD                  | GitHub Actions → GHCR → self-hosted Windows runner → Docker Compose        |
+| External access        | Tailscale Funnel (HTTPS)                                                   |
+| Local Kubernetes       | k3d — planned                                                              |
 
 ---
 
@@ -99,7 +102,7 @@ flowchart LR
 com.footballsquad
 ├── player/     # Implemented
 ├── rating/     # Planned
-├── match/      # Planned
+├── match/      # Implemented
 ├── squad/      # Planned
 ├── telegram/   # Planned
 ├── storage/    # Planned
