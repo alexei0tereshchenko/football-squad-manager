@@ -6,7 +6,7 @@ import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
 
-public interface RatingRepository extends JpaRepository<RatingEntity, UUID> {
+public interface RatingRepository extends JpaRepository<RatingEntity, UUID>, RatingUpsertRepository {
 
     Optional<RatingEntity> findByMatchIdAndPlayerIdAndRaterId(UUID matchId, UUID playerId, UUID raterId);
 

@@ -88,18 +88,42 @@ public class RatingService {
                 command.goalkeeping(),
                 command.comment()
         );
-        repository.save(RatingEntity.from(rating));
-        publishAfterCommit(() -> publisher.publishEvent(new RatingSubmittedEvent(
-                rating.id(),
+        var upserted = repository.upsert(rating);
+        var persisted = new Rating(
+                upserted.id(),
                 rating.matchId(),
                 rating.playerId(),
                 rating.raterId(),
                 rating.finishing(),
                 rating.attackProgression(),
                 rating.defending(),
-                rating.goalkeeping()
-        )));
-        return rating;
+                rating.goalkeeping(),
+                rating.comment()
+        );
+        if (upserted.inserted()) {
+            publishAfterCommit(() -> publisher.publishEvent(new RatingSubmittedEvent(
+                    persisted.id(),
+                    persisted.matchId(),
+                    persisted.playerId(),
+                    persisted.raterId(),
+                    persisted.finishing(),
+                    persisted.attackProgression(),
+                    persisted.defending(),
+                    persisted.goalkeeping()
+            )));
+        } else {
+            publishAfterCommit(() -> publisher.publishEvent(new RatingUpdatedEvent(
+                    persisted.id(),
+                    persisted.matchId(),
+                    persisted.playerId(),
+                    persisted.raterId(),
+                    persisted.finishing(),
+                    persisted.attackProgression(),
+                    persisted.defending(),
+                    persisted.goalkeeping()
+            )));
+        }
+        return persisted;
     }
 
     @Transactional(readOnly = true)

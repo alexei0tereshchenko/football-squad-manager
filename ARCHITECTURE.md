@@ -12,16 +12,16 @@ never reference `<module>.internal` directly.
 
 ## Modules
 
-| Module     | Status             | Responsibility                                                                                |
-|------------|--------------------|-----------------------------------------------------------------------------------------------|
-| `player`   | Implemented        | Player profiles: identity, names, optional Telegram username. Publishes `PlayerCreatedEvent`. |
-| `rating`   | Implemented        | Post-match player ratings: manual outfield or goalkeeping scores. Publishes `RatingSubmittedEvent` and `RatingUpdatedEvent`. `RatingEngine` SPI deferred. |
+| Module     | Status             | Responsibility                                                                                                                                                                    |
+|------------|--------------------|-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| `player`   | Implemented        | Player profiles: identity, names, optional Telegram username. Publishes `PlayerCreatedEvent`.                                                                                     |
+| `rating`   | Implemented        | Post-match player ratings: manual outfield or goalkeeping scores. Publishes `RatingSubmittedEvent` and `RatingUpdatedEvent`. `RatingEngine` SPI deferred.                         |
 | `match`    | Implemented        | Match lifecycle: creation and cancellation. Publishes `MatchCreatedEvent` and `MatchCancelledEvent`. Scheduling and booking polls are external triggers, not part of this module. |
-| `squad`    | Planned            | Team balancing and squad persistence.                                                         |
-| `telegram` | Planned            | Telegram adapter: webhook / polling, commands, polls.                                         |
-| `storage`  | Planned            | `VideoStorage` abstraction (S3-compatible or local).                                          |
-| `sharding` | Planned / deferred | `ShardRouter` and virtual shard mapping. Not needed for the current single-node setup.        |
-| `shared`   | Planned            | Cross-cutting concerns: events, idempotency, configuration.                                   |
+| `squad`    | Planned            | Team balancing and squad persistence.                                                                                                                                             |
+| `telegram` | Planned            | Telegram adapter: webhook / polling, commands, polls.                                                                                                                             |
+| `storage`  | Planned            | `VideoStorage` abstraction (S3-compatible or local).                                                                                                                              |
+| `sharding` | Planned / deferred | `ShardRouter` and virtual shard mapping. Not needed for the current single-node setup.                                                                                            |
+| `shared`   | Planned            | Cross-cutting concerns: events, idempotency, configuration.                                                                                                                       |
 
 Current package layout:
 

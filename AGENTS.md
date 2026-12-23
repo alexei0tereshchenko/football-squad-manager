@@ -12,6 +12,16 @@
 - Other modules may depend only on public types in the module root or on domain events; never reference `<module>.internal` from outside the module.
 - `rating` depends on the public `match` API (`MatchService`, `MatchStatus`, `MatchNotFoundException`); it must not reference `com.footballsquad.match.internal`.
 - `ModularityTests` must stay green (`ApplicationModules.of(FootballSquadManagerApplication.class).verify()`).
+- Do not use `@Modulithic(sharedModules = ...)` to bypass module boundaries; depend on public module API or domain events instead.
+
+## Concurrency and unique constraints
+- Any service method that does find-then-insert/update on a unique key must handle the unique-constraint race explicitly.
+- Do not leak raw `DataIntegrityViolationException` to callers.
+- Acceptable patterns:
+  - pre-check + flush + catch the specific constraint violation and translate it to a domain exception;
+  - retry as an update in a new transaction;
+  - use a database-level upsert (`INSERT ... ON CONFLICT ... DO UPDATE`) when the operation is idempotent.
+- Existing examples: `PlayerService` (duplicate Telegram username, translated from the unique-constraint race to `DuplicateTelegramUsernameException`) and `RatingService` (upsert by `(matchId, playerId, raterId)`).
 
 ## Commands
 - Full CI verification (run before finishing): `./mvnw -B verify` (Windows: `.\mvnw.cmd -B verify`).

@@ -15,7 +15,7 @@ import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.*;
 
-@ApplicationModuleTest
+@ApplicationModuleTest(mode = ApplicationModuleTest.BootstrapMode.DIRECT_DEPENDENCIES)
 @Import(TestcontainersConfiguration.class)
 class RatingServiceTest {
 
@@ -153,5 +153,110 @@ class RatingServiceTest {
 
         assertThatThrownBy(() -> ratingService.submit(command))
                 .isInstanceOf(CannotRateCancelledMatchException.class);
+    }
+
+    @Test
+    void shouldUpdateGoalkeepingRating(Scenario scenario) {
+        var matchId = createMatch();
+        var playerId = UUID.randomUUID();
+        var raterId = UUID.randomUUID();
+        ratingService.submit(new CreateRatingCommand(
+                matchId, playerId, raterId, null, null, null, 7, "first"));
+
+        scenario.stimulate(() -> ratingService.submit(
+                        new CreateRatingCommand(matchId, playerId, raterId, null, null, null, 9, "second")))
+                .andWaitForEventOfType(RatingUpdatedEvent.class)
+                .matching(e -> e.matchId().equals(matchId)
+                        && e.playerId().equals(playerId)
+                        && e.raterId().equals(raterId)
+                        && e.finishing() == null
+                        && e.goalkeeping().equals(9))
+                .toArrive();
+
+        var ratings = ratingService.findByMatchId(matchId);
+        assertThat(ratings).hasSize(1);
+        var rating = ratings.get(0);
+        assertThat(rating.finishing()).isNull();
+        assertThat(rating.attackProgression()).isNull();
+        assertThat(rating.defending()).isNull();
+        assertThat(rating.goalkeeping()).isEqualTo(9);
+    }
+
+    @Test
+    void shouldSwitchRatingShape(Scenario scenario) {
+        var matchId = createMatch();
+        var playerId = UUID.randomUUID();
+        var raterId = UUID.randomUUID();
+        ratingService.submit(new CreateRatingCommand(
+                matchId, playerId, raterId, 8, 7, 6, null, "outfield"));
+
+        scenario.stimulate(() -> ratingService.submit(
+                        new CreateRatingCommand(matchId, playerId, raterId, null, null, null, 9, "goalkeeping")))
+                .andWaitForEventOfType(RatingUpdatedEvent.class)
+                .matching(e -> e.matchId().equals(matchId)
+                        && e.playerId().equals(playerId)
+                        && e.raterId().equals(raterId)
+                        && e.finishing() == null
+                        && e.goalkeeping().equals(9))
+                .toArrive();
+
+        var ratings = ratingService.findByMatchId(matchId);
+        assertThat(ratings).hasSize(1);
+        var rating = ratings.get(0);
+        assertThat(rating.isGoalkeeping()).isTrue();
+        assertThat(rating.isOutfield()).isFalse();
+        assertThat(rating.finishing()).isNull();
+        assertThat(rating.attackProgression()).isNull();
+        assertThat(rating.defending()).isNull();
+        assertThat(rating.goalkeeping()).isEqualTo(9);
+    }
+
+    @Test
+    void shouldSwitchRatingShapeFromGoalkeepingToOutfield(Scenario scenario) {
+        var matchId = createMatch();
+        var playerId = UUID.randomUUID();
+        var raterId = UUID.randomUUID();
+        ratingService.submit(new CreateRatingCommand(
+                matchId, playerId, raterId, null, null, null, 9, "goalkeeping"));
+
+        scenario.stimulate(() -> ratingService.submit(
+                        new CreateRatingCommand(matchId, playerId, raterId, 8, 7, 6, null, "outfield")))
+                .andWaitForEventOfType(RatingUpdatedEvent.class)
+                .matching(e -> e.matchId().equals(matchId)
+                        && e.playerId().equals(playerId)
+                        && e.raterId().equals(raterId)
+                        && e.goalkeeping() == null
+                        && e.finishing().equals(8))
+                .toArrive();
+
+        var ratings = ratingService.findByMatchId(matchId);
+        assertThat(ratings).hasSize(1);
+        var rating = ratings.get(0);
+        assertThat(rating.isOutfield()).isTrue();
+        assertThat(rating.isGoalkeeping()).isFalse();
+        assertThat(rating.finishing()).isEqualTo(8);
+        assertThat(rating.attackProgression()).isEqualTo(7);
+        assertThat(rating.defending()).isEqualTo(6);
+        assertThat(rating.goalkeeping()).isNull();
+    }
+
+    @Test
+    void shouldKeepOutfieldAndGoalkeepingAveragesSeparate() {
+        var outfieldMatchId = createMatch();
+        var goalkeepingMatchId = createMatch();
+        var playerId = UUID.randomUUID();
+        var outfieldRaterId = UUID.randomUUID();
+        var goalkeepingRaterId = UUID.randomUUID();
+
+        ratingService.submit(new CreateRatingCommand(
+                outfieldMatchId, playerId, outfieldRaterId, 8, 7, 6, null, null));
+        ratingService.submit(new CreateRatingCommand(
+                goalkeepingMatchId, playerId, goalkeepingRaterId, null, null, null, 3, null));
+
+        var outfieldAverage = ratingService.averageOutfieldForPlayer(playerId);
+        var goalkeepingAverage = ratingService.averageGoalkeepingForPlayer(playerId);
+        assertThat(outfieldAverage).contains(7.0);
+        assertThat(goalkeepingAverage).contains(3.0);
+        assertThat(outfieldAverage).isNotEqualTo(goalkeepingAverage);
     }
 }
