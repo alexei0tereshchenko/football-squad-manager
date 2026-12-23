@@ -12,16 +12,16 @@ never reference `<module>.internal` directly.
 
 ## Modules
 
-| Module     | Status             | Responsibility                                                                                |
-|------------|--------------------|-----------------------------------------------------------------------------------------------|
-| `player`   | Implemented        | Player profiles: identity, names, optional Telegram username. Publishes `PlayerCreatedEvent`. |
-| `rating`   | Planned            | Post-match player ratings. Manual rating first; `RatingEngine` SPI later.                     |
+| Module     | Status             | Responsibility                                                                                                                                                                    |
+|------------|--------------------|-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| `player`   | Implemented        | Player profiles: identity, names, optional Telegram username. Publishes `PlayerCreatedEvent`.                                                                                     |
+| `rating`   | Implemented        | Post-match player ratings: manual outfield or goalkeeping scores. Publishes `RatingSubmittedEvent` and `RatingUpdatedEvent`. `RatingEngine` SPI deferred.                         |
 | `match`    | Implemented        | Match lifecycle: creation and cancellation. Publishes `MatchCreatedEvent` and `MatchCancelledEvent`. Scheduling and booking polls are external triggers, not part of this module. |
-| `squad`    | Planned            | Team balancing and squad persistence.                                                         |
-| `telegram` | Planned            | Telegram adapter: webhook / polling, commands, polls.                                         |
-| `storage`  | Planned            | `VideoStorage` abstraction (S3-compatible or local).                                          |
-| `sharding` | Planned / deferred | `ShardRouter` and virtual shard mapping. Not needed for the current single-node setup.        |
-| `shared`   | Planned            | Cross-cutting concerns: events, idempotency, configuration.                                   |
+| `squad`    | Planned            | Team balancing and squad persistence.                                                                                                                                             |
+| `telegram` | Planned            | Telegram adapter: webhook / polling, commands, polls.                                                                                                                             |
+| `storage`  | Planned            | `VideoStorage` abstraction (S3-compatible or local).                                                                                                                              |
+| `sharding` | Planned / deferred | `ShardRouter` and virtual shard mapping. Not needed for the current single-node setup.                                                                                            |
+| `shared`   | Planned            | Cross-cutting concerns: events, idempotency, configuration.                                                                                                                       |
 
 Current package layout:
 
@@ -46,8 +46,17 @@ com.footballsquad
 │   └── internal/
 │       ├── MatchEntity.java
 │       └── MatchRepository.java
+├── rating/                  # Implemented
+│   ├── Rating.java          # Public domain model (record)
+│   ├── CreateRatingCommand.java
+│   ├── RatingService.java
+│   ├── RatingSubmittedEvent.java
+│   ├── RatingUpdatedEvent.java
+│   ├── CannotRateCancelledMatchException.java
+│   └── internal/
+│       ├── RatingEntity.java
+│       └── RatingRepository.java
 ├── squad/                   # Planned
-├── rating/                  # Planned
 ├── telegram/                # Planned
 ├── storage/                 # Planned
 ├── sharding/                # Planned / deferred
@@ -63,10 +72,21 @@ Ratings are not stored on Player. currentRating is a derived value owned by the 
 module, not a source-of-truth field in player. This avoids two sources of truth and keeps rating
 history possible.
 
-Manual rating parameters (planned for rating): finishing / attacking implementation,
-attack progression, defending, and goalkeeping. Goalkeeping is optional and applies only when the
-player actually played in goal. Additional parameters should be added only if UX stays manageable
-(10–12 players rated after each match).
+Manual rating parameters: `finishing`, `attackProgression`, `defending`, and `goalkeeping`.
+Outfield ratings provide all three outfield parameters and no `goalkeeping`; goalkeeping ratings
+provide only `goalkeeping`. Outfield and goalkeeping parameters are mutually exclusive. Score values
+are integers in the range 1–10, and `comment` is optional, trimmed, and limited to 500 characters.
+
+Rating rules:
+
+- The rater is another player (or a future AI engine).
+- Ratings are unique by `(matchId, playerId, raterId)`; submitting again updates the existing rating.
+- The match must exist and must not be cancelled. Player and rater existence is not validated yet
+  (no cross-module FK checks).
+- Averages are computed separately for outfield parameters and goalkeeping.
+- The `RatingEngine` SPI is deferred.
+- Additional parameters should be added only if UX stays manageable (10–12 players rated after each
+  match).
 
 Telegram username is optional. Normalization and validation rules live in Player.
 
@@ -85,9 +105,9 @@ details out of the public module API.
 
 PostgreSQL 16, one database for now.
 
-Schema is managed by Flyway; migrations live in src/main/resources/db/migration. The `players` table
-and the `matches` table are created by Flyway (`V1__create_player_table.sql` and
-`V2__create_matches_table.sql`).
+Schema is managed by Flyway; migrations live in src/main/resources/db/migration. The `players`,
+`matches`, and `ratings` tables are created by Flyway (`V1__create_player_table.sql`,
+`V2__create_matches_table.sql`, `V4__create_ratings_table.sql`).
 
 Hibernate ddl-auto must not be used as the schema source of truth.
 
@@ -101,6 +121,8 @@ scale; sharding, read replicas, and partitioning are future options.
 
 Public events live in the module root package (for example PlayerCreatedEvent).
 `MatchCreatedEvent` and `MatchCancelledEvent` are public events in `com.footballsquad.match`.
+`RatingSubmittedEvent` and `RatingUpdatedEvent` are public events in `com.footballsquad.rating`
+and include `raterId`.
 
 Listeners should use @ApplicationModuleListener so that event handling runs after transaction
 commit and does not depend on rollback timing.

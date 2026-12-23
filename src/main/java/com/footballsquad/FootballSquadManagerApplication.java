@@ -9,5 +9,4 @@ public class FootballSquadManagerApplication {
 	public static void main(String[] args) {
 		SpringApplication.run(FootballSquadManagerApplication.class, args);
 	}
-
 }
