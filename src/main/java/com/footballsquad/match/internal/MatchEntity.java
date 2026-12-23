@@ -10,6 +10,7 @@ import jakarta.persistence.Id;
 import jakarta.persistence.Table;
 
 import java.time.LocalDateTime;
+import java.util.Objects;
 import java.util.UUID;
 
 @Entity
@@ -62,6 +63,19 @@ public class MatchEntity {
                 match.status(),
                 match.cancellationReason()
         );
+    }
+
+    public void applyFrom(Match match) {
+        Objects.requireNonNull(match, "match must not be null");
+        if (!Objects.equals(id, match.id())) {
+            throw new IllegalArgumentException(
+                    "Cannot apply match " + match.id() + " to entity with id " + id);
+        }
+        this.scheduledAt = match.scheduledAt();
+        this.location = match.location();
+        this.maxPlayers = match.maxPlayers();
+        this.status = match.status();
+        this.cancellationReason = match.cancellationReason();
     }
 
     public Match toDomain() {

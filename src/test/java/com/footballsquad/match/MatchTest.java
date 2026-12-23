@@ -75,6 +75,30 @@ class MatchTest {
     }
 
     @Test
+    void shouldRejectNullCancellationReason() {
+        var match = new Match(UUID.randomUUID(), future, null, null, MatchStatus.SCHEDULED, null);
+        assertThatThrownBy(() -> match.cancel(null))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("blank");
+    }
+
+    @Test
+    void shouldRejectBlankCancellationReason() {
+        var match = new Match(UUID.randomUUID(), future, null, null, MatchStatus.SCHEDULED, null);
+        assertThatThrownBy(() -> match.cancel("   "))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("blank");
+    }
+
+    @Test
+    void shouldRejectCancelledMatchWithoutReason() {
+        assertThatThrownBy(() -> new Match(UUID.randomUUID(), future, null, null, MatchStatus.CANCELLED, null))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> new Match(UUID.randomUUID(), future, null, null, MatchStatus.CANCELLED, "   "))
+                .isInstanceOf(IllegalArgumentException.class);
+    }
+
+    @Test
     void shouldRejectCancelWhenAlreadyCancelled() {
         var match = new Match(UUID.randomUUID(), future, null, null, MatchStatus.CANCELLED, "reason");
         assertThatThrownBy(() -> match.cancel("again"))

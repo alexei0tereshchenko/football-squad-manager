@@ -20,7 +20,7 @@ public record Match(
         Objects.requireNonNull(status, "status must not be null");
 
         location = normalizeText(location, "location");
-        cancellationReason = normalizeText(cancellationReason, "cancellationReason");
+        cancellationReason = normalizeCancellationReason(cancellationReason);
 
         if (maxPlayers != null && maxPlayers <= 0) {
             throw new IllegalArgumentException("maxPlayers must be greater than 0");
@@ -28,13 +28,23 @@ public record Match(
         if (status == MatchStatus.SCHEDULED && cancellationReason != null) {
             throw new IllegalArgumentException("cancellationReason must be null for a scheduled match");
         }
+        if (status == MatchStatus.CANCELLED && cancellationReason == null) {
+            throw new IllegalArgumentException("cancellation reason must not be blank");
+        }
     }
 
     public Match cancel(String reason) {
         if (status == MatchStatus.CANCELLED) {
             throw new IllegalStateException("Match is already cancelled");
         }
+        if (reason == null || reason.trim().isBlank()) {
+            throw new IllegalArgumentException("cancellation reason must not be blank");
+        }
         return new Match(id, scheduledAt, location, maxPlayers, MatchStatus.CANCELLED, reason);
+    }
+
+    static String normalizeCancellationReason(String cancellationReason) {
+        return normalizeText(cancellationReason, "cancellationReason");
     }
 
     private static String normalizeText(String value, String fieldName) {
