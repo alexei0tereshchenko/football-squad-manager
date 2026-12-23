@@ -12,16 +12,16 @@ never reference `<module>.internal` directly.
 
 ## Modules
 
-| Module | Status | Responsibility |
-|---|---|---|
-| `player` | Implemented | Player profiles: identity, names, optional Telegram username. Publishes `PlayerCreatedEvent`. |
-| `rating` | Planned | Post-match player ratings. Manual rating first; `RatingEngine` SPI later. |
-| `match` | Planned | Match lifecycle: creation, scheduling, booking polls. |
-| `squad` | Planned | Team balancing and squad persistence. |
-| `telegram` | Planned | Telegram adapter: webhook / polling, commands, polls. |
-| `storage` | Planned | `VideoStorage` abstraction (S3-compatible or local). |
-| `sharding` | Planned / deferred | `ShardRouter` and virtual shard mapping. Not needed for the current single-node setup. |
-| `shared` | Planned | Cross-cutting concerns: events, idempotency, configuration. |
+| Module     | Status             | Responsibility                                                                                |
+|------------|--------------------|-----------------------------------------------------------------------------------------------|
+| `player`   | Implemented        | Player profiles: identity, names, optional Telegram username. Publishes `PlayerCreatedEvent`. |
+| `rating`   | Planned            | Post-match player ratings. Manual rating first; `RatingEngine` SPI later.                     |
+| `match`    | Planned            | Match lifecycle: creation, scheduling, booking polls.                                         |
+| `squad`    | Planned            | Team balancing and squad persistence.                                                         |
+| `telegram` | Planned            | Telegram adapter: webhook / polling, commands, polls.                                         |
+| `storage`  | Planned            | `VideoStorage` abstraction (S3-compatible or local).                                          |
+| `sharding` | Planned / deferred | `ShardRouter` and virtual shard mapping. Not needed for the current single-node setup.        |
+| `shared`   | Planned            | Cross-cutting concerns: events, idempotency, configuration.                                   |
 
 Current package layout:
 
@@ -56,7 +56,7 @@ history possible.
 Manual rating parameters (planned for rating): finishing / attacking implementation,
 attack progression, defending, and goalkeeping. Goalkeeping is optional and applies only when the
 player actually played in goal. Additional parameters should be added only if UX stays manageable
-(9–11 players rated after each match).
+(10–12 players rated after each match).
 
 Telegram username is optional. Normalization and validation rules live in Player.
 
