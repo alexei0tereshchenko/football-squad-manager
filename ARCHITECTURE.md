@@ -17,7 +17,7 @@ never reference `<module>.internal` directly.
 | `player`   | Implemented        | Player profiles: identity, names, optional Telegram username. Publishes `PlayerCreatedEvent`.                                                                                     |
 | `rating`   | Implemented        | Post-match player ratings: manual outfield or goalkeeping scores. Publishes `RatingSubmittedEvent` and `RatingUpdatedEvent`. `RatingEngine` SPI deferred.                         |
 | `match`    | Implemented        | Match lifecycle: creation and cancellation. Publishes `MatchCreatedEvent` and `MatchCancelledEvent`. Scheduling and booking polls are external triggers, not part of this module. |
-| `squad`    | Planned            | Team balancing and squad persistence.                                                                                                                                             |
+| `squad`    | Implemented        | Team balancing and squad persistence: one squad per match, balanced by ratings. Publishes `SquadCreatedEvent`.                                                                    |
 | `telegram` | Planned            | Telegram adapter: webhook / polling, commands, polls.                                                                                                                             |
 | `storage`  | Planned            | `VideoStorage` abstraction (S3-compatible or local).                                                                                                                              |
 | `sharding` | Planned / deferred | `ShardRouter` and virtual shard mapping. Not needed for the current single-node setup.                                                                                            |
@@ -56,7 +56,17 @@ com.footballsquad
 │   └── internal/
 │       ├── RatingEntity.java
 │       └── RatingRepository.java
-├── squad/                   # Planned
+├── squad/                   # Implemented
+│   ├── Squad.java           # Public domain model (record)
+│   ├── CreateSquadCommand.java
+│   ├── TeamBalancer.java
+│   ├── SquadService.java
+│   ├── SquadCreatedEvent.java
+│   ├── SquadAlreadyExistsException.java
+│   ├── CannotCreateSquadForCancelledMatchException.java
+│   └── internal/
+│       ├── SquadEntity.java
+│       └── SquadRepository.java
 ├── telegram/                # Planned
 ├── storage/                 # Planned
 ├── sharding/                # Planned / deferred
@@ -101,13 +111,27 @@ details out of the public module API.
 - Cancel is idempotent at the service level; domain `cancel` on an already cancelled match throws
   `IllegalStateException`.
 
+Squad rules:
+
+- One squad per match (`match_id` is unique); creating a squad for a match that already has one
+  fails with `SquadAlreadyExistsException`.
+- Team sizes differ by at most one, and every squad team is non-empty with unique player ids.
+- Balancing heuristic: sort players by rating descending, tie-break by UUID string ascending, then
+  assign each player to the team with the smaller rating sum (subject to the maximum team size).
+  When sums tie, prefer the team with fewer players, then team A.
+- Player ratings come from outfield averages, else goalkeeping averages, else a default of 5.0.
+- `squad` depends on the public `match` and `rating` APIs; it does not reference their `internal`
+  packages.
+- No guest players yet; rebalancing a persisted squad is deferred.
+
 ## Persistence
 
 PostgreSQL 16, one database for now.
 
 Schema is managed by Flyway; migrations live in src/main/resources/db/migration. The `players`,
-`matches`, and `ratings` tables are created by Flyway (`V1__create_player_table.sql`,
-`V2__create_matches_table.sql`, `V4__create_ratings_table.sql`).
+`matches`, `ratings`, `squads`, `squad_team_a_players`, and `squad_team_b_players` tables are
+created by Flyway (`V1__create_player_table.sql`, `V2__create_matches_table.sql`,
+`V4__create_ratings_table.sql`, `V5__create_squads_tables.sql`).
 
 Hibernate ddl-auto must not be used as the schema source of truth.
 
@@ -122,7 +146,8 @@ scale; sharding, read replicas, and partitioning are future options.
 Public events live in the module root package (for example PlayerCreatedEvent).
 `MatchCreatedEvent` and `MatchCancelledEvent` are public events in `com.footballsquad.match`.
 `RatingSubmittedEvent` and `RatingUpdatedEvent` are public events in `com.footballsquad.rating`
-and include `raterId`.
+and include `raterId`. `SquadCreatedEvent` is a public event in `com.footballsquad.squad` and is
+published after commit.
 
 Listeners should use @ApplicationModuleListener so that event handling runs after transaction
 commit and does not depend on rollback timing.

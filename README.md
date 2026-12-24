@@ -28,12 +28,14 @@ It is also an engineering playground for patterns that matter at scale: **idempo
 - `rating` module is implemented: manual post-match ratings with either three outfield parameters or
   a single goalkeeping parameter, `RatingSubmittedEvent` and `RatingUpdatedEvent`, Flyway-managed
   schema.
+- `squad` module is implemented: one squad per match with balanced team assignment based on ratings
+  (outfield average, else goalkeeping average, else default 5.0), `SquadCreatedEvent`, Flyway-managed
+  schema.
 - CI builds and tests the project and publishes a Docker image to GHCR.
 - CD deploys the image to a local Windows machine through a self-hosted GitHub Actions runner using
   Docker Compose.
 - The local deployment is exposed to the internet through Tailscale Funnel.
-- Other modules (`squad`, `telegram`, `storage`, `sharding`, `shared`) are planned and not yet
-  implemented.
+- Other modules (`telegram`, `storage`, `sharding`, `shared`) are planned and not yet implemented.
 - Sharding, automated backups, S3 storage, and k3d are intentionally deferred.
 
 ---
@@ -48,11 +50,13 @@ It is also an engineering playground for patterns that matter at scale: **idempo
 - **Manual post-match ratings** — other players rate a player using either three outfield
   parameters (finishing, attack progression, defending) or a single goalkeeping parameter, with
   an optional comment.
+- **Balanced squad assignment** — one squad per match, splitting players into teams whose sizes
+  differ by at most one, based on outfield average ratings, else goalkeeping average ratings, else
+  a default rating of 5.0.
 
 ### Planned
 
 - **Telegram-native booking** — create a match, publish a poll, collect votes.
-- **Balanced squad assignment** — assign players to teams based on ratings or simple heuristics.
 - **AI/video-assisted rating** — pluggable rating engines on top of manual ratings later.
 - **Data portability** — database dumps and S3-compatible video storage are first-class concerns, so
   the app can move between machines without data loss.
@@ -107,7 +111,7 @@ com.footballsquad
 ├── player/     # Implemented
 ├── rating/     # Implemented
 ├── match/      # Implemented
-├── squad/      # Planned
+├── squad/      # Implemented
 ├── telegram/   # Planned
 ├── storage/    # Planned
 ├── sharding/   # Planned / deferred
