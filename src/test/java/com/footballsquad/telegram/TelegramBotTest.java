@@ -121,6 +121,38 @@ class TelegramBotTest {
     }
 
     @Test
+    void onUpdateReceivedRoutesCancelToWizard() {
+        var bot = new CapturingTelegramBot(commandHandler, wizard);
+
+        bot.onUpdateReceived(textUpdate("/cancel", 123L, 42L));
+
+        verify(wizard).cancel(42L, 123L, bot);
+        verifyNoInteractions(commandHandler);
+        assertThat(bot.sentMessages()).isEmpty();
+    }
+
+    @Test
+    void onUpdateReceivedRoutesCancelAddressedToThisBotToWizard() {
+        var bot = new CapturingTelegramBot(commandHandler, wizard);
+
+        bot.onUpdateReceived(textUpdate("/cancel@test_bot", 123L, 42L));
+
+        verify(wizard).cancel(42L, 123L, bot);
+        verifyNoInteractions(commandHandler);
+        assertThat(bot.sentMessages()).isEmpty();
+    }
+
+    @Test
+    void onUpdateReceivedIgnoresUnauthorizedCancel() {
+        var bot = new CapturingTelegramBot(commandHandler, new TelegramAuthorization("123", ""), wizard);
+
+        bot.onUpdateReceived(textUpdate("/cancel", 999L, 42L));
+
+        verifyNoInteractions(wizard, commandHandler);
+        assertThat(bot.sentMessages()).isEmpty();
+    }
+
+    @Test
     void onUpdateReceivedStartsWizardForCreateMatchAddressedToThisBot() {
         var bot = new CapturingTelegramBot(commandHandler, wizard);
 

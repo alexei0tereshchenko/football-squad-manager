@@ -43,7 +43,7 @@
 - Telegram bot startup is controlled by the `telegram.bot.enabled` property (default false). The bot is opt-in; integration tests run with the bot disabled. The bot token and username come from `telegram.bot.token` / `telegram.bot.username` (env `TELEGRAM_BOT_KEY`, `TELEGRAM_BOT_USERNAME`).
 - Telegram bot texts live in src/main/resources/telegram/messages.properties (Russian base) and are resolved via a module-scoped telegramMessageSource bean.
 - TelegramAuthorization is fail-closed: bot cannot start without either a whitelist or telegram.bot.allow-all=true. Malformed whitelist entries fail startup; empty/whitespace-only entries between commas are ignored.
-- `/create_match` without arguments starts the interactive wizard; `/create_match` with arguments uses the one-shot parser. Wizard state is kept in-memory per user. Text inputs use ForceReply, which is required for group chats with privacy mode enabled.
+- `/create_match` without arguments starts the interactive wizard; `/create_match` with arguments uses the one-shot parser. Wizard state is in-memory, keyed by (chatId, userId), with a 30-minute TTL. Concurrent updates to a single draft are synchronized; confirm is atomic to prevent duplicate matches. Text inputs use ForceReply, which is required for group chats with privacy mode enabled.
 
 ## Naming and packaging quirks
 - Artifact and Spring app name use the intentional-looking spelling `football-squad-manager` in `pom.xml` and `application.properties`; do not "fix" it casually.
