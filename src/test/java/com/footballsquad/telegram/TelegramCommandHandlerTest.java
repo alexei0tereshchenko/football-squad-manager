@@ -12,6 +12,7 @@ import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.context.support.ResourceBundleMessageSource;
 
 import java.time.LocalDateTime;
+import java.util.Locale;
 import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -38,10 +39,12 @@ class TelegramCommandHandlerTest {
 
     @Test
     void shouldReplyToStartCommand() {
-        var reply = handler().handle("/start", 123L);
+        var messages = testMessages();
+        var reply = new TelegramCommandHandler(matchService, messages).handle("/start", 123L);
 
         assertThat(reply).isPresent();
-        assertThat(reply.get()).containsIgnoringCase("welcome");
+        assertThat(reply.get()).isEqualTo(
+                messages.getMessage("start.welcome", null, Locale.forLanguageTag("ru")));
     }
 
     @Test
@@ -76,10 +79,13 @@ class TelegramCommandHandlerTest {
 
     @Test
     void shouldReplyWithUsageOnInvalidCreateMatchCommand() {
-        var reply = handler().handle("/create_match неверный формат", 123L);
+        var messages = testMessages();
+        var reply = new TelegramCommandHandler(matchService, messages)
+                .handle("/create_match неверный формат", 123L);
 
         assertThat(reply).isPresent();
-        assertThat(reply.get()).containsIgnoringCase("usage");
+        assertThat(reply.get()).isEqualTo(
+                messages.getMessage("create_match.usage", null, Locale.forLanguageTag("ru")));
         verifyNoInteractions(matchService);
     }
 
@@ -87,11 +93,28 @@ class TelegramCommandHandlerTest {
     void shouldReplyWhenMatchServiceRejectsValidation() {
         when(matchService.create(any(CreateMatchCommand.class)))
                 .thenThrow(new IllegalArgumentException("max players must be positive"));
+        var messages = testMessages();
 
-        var reply = handler().handle("/create_match 2026-12-31T20:00 \"Pitch 1\" 10", 123L);
+        var reply = new TelegramCommandHandler(matchService, messages)
+                .handle("/create_match 2026-12-31T20:00 \"Pitch 1\" 10", 123L);
 
         assertThat(reply).isPresent();
-        assertThat(reply.get()).contains("Не удалось создать матч");
+        assertThat(reply.get()).isEqualTo(messages.getMessage(
+                "create_match.invalid_input",
+                new Object[]{"max players must be positive"},
+                Locale.forLanguageTag("ru")));
+    }
+
+    @Test
+    void shouldResolveNonBlankRussianMessagesFromBundle() {
+        var messages = testMessages();
+        var locale = Locale.forLanguageTag("ru");
+
+        var welcome = messages.getMessage("start.welcome", null, locale);
+        var usage = messages.getMessage("create_match.usage", null, locale);
+
+        assertThat(welcome).isNotBlank().isNotEqualTo("start.welcome");
+        assertThat(usage).isNotBlank().isNotEqualTo("create_match.usage");
     }
 
     @Test

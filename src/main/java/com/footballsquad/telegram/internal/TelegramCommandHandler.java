@@ -49,8 +49,7 @@ public class TelegramCommandHandler {
         }
 
         return switch (command) {
-            // Keep legacy English keywords in these replies for existing clients/tests.
-            case "/start" -> Optional.of(msg("start.welcome") + " (welcome)");
+            case "/start" -> Optional.of(msg("start.welcome"));
             case "/create_match" -> Optional.of(handleCreateMatch(arguments));
             default -> Optional.empty();
         };
@@ -63,7 +62,7 @@ public class TelegramCommandHandler {
     private String handleCreateMatch(String arguments) {
         var command = parseCreateMatchCommand(arguments);
         if (command.isEmpty()) {
-            return msg("create_match.usage") + " (usage)";
+            return msg("create_match.usage");
         }
 
         try {

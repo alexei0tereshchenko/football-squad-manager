@@ -20,6 +20,7 @@ import java.util.Optional;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatCode;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
@@ -90,6 +91,30 @@ class TelegramBotTest {
                 .containsExactly("Произошла внутренняя ошибка. Попробуйте позже.", "second reply");
     }
 
+    @Test
+    void shouldRejectBlankTokenWhenEnabled() {
+        assertThatThrownBy(() -> new TelegramBot(commandHandler, testMessages(), "", "test_bot"))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("token")
+                .hasMessageContaining("username");
+    }
+
+    @Test
+    void shouldRejectBlankUsernameWhenEnabled() {
+        assertThatThrownBy(() -> new TelegramBot(commandHandler, testMessages(), "test-token", ""))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("token")
+                .hasMessageContaining("username");
+    }
+
+    @Test
+    void shouldRejectBlankTokenAndUsernameWhenEnabled() {
+        assertThatThrownBy(() -> new TelegramBot(commandHandler, testMessages(), "", ""))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("token")
+                .hasMessageContaining("username");
+    }
+
     private static ResourceBundleMessageSource testMessages() {
         var messages = new ResourceBundleMessageSource();
         messages.setBasename("telegram/messages");
@@ -134,7 +159,7 @@ class TelegramBotTest {
         private boolean failExecute;
 
         private CapturingTelegramBot(TelegramCommandHandler commandHandler) {
-            super(commandHandler);
+            super(commandHandler, testMessages(), "test-token", "test_bot");
         }
 
         private void failExecute(boolean failExecute) {

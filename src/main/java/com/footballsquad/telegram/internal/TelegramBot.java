@@ -1,6 +1,5 @@
 package com.footballsquad.telegram.internal;
 
-import jakarta.annotation.PostConstruct;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -8,7 +7,6 @@ import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.context.MessageSource;
-import org.springframework.context.support.ReloadableResourceBundleMessageSource;
 import org.springframework.stereotype.Component;
 import org.telegram.telegrambots.client.okhttp.OkHttpTelegramClient;
 import org.telegram.telegrambots.longpolling.interfaces.LongPollingUpdateConsumer;
@@ -30,38 +28,26 @@ public class TelegramBot implements SpringLongPollingBot, LongPollingUpdateConsu
 
     private final TelegramCommandHandler commandHandler;
     private final MessageSource messages;
+    private final String botToken;
+    private final String botUsername;
     private final Locale locale = Locale.forLanguageTag("ru");
 
-    @Value("${telegram.bot.token}")
-    private String botToken;
-
-    @Value("${telegram.bot.username}")
-    private String botUsername;
-
     private volatile TelegramClient telegramClient;
-
-    public TelegramBot(TelegramCommandHandler commandHandler) {
-        this(commandHandler, defaultMessageSource());
-    }
 
     @Autowired
     public TelegramBot(
             TelegramCommandHandler commandHandler,
-            @Qualifier("telegramMessageSource") MessageSource messages) {
+            @Qualifier("telegramMessageSource") MessageSource messages,
+            @Value("${telegram.bot.token:}") String botToken,
+            @Value("${telegram.bot.username:}") String botUsername) {
         this.commandHandler = Objects.requireNonNull(commandHandler, "commandHandler must not be null");
         this.messages = Objects.requireNonNull(messages, "messages must not be null");
+        this.botToken = botToken;
+        this.botUsername = botUsername;
+        validateCredentials();
     }
 
-    private static MessageSource defaultMessageSource() {
-        var source = new ReloadableResourceBundleMessageSource();
-        source.setBasename("classpath:telegram/messages");
-        source.setDefaultEncoding("UTF-8");
-        source.setFallbackToSystemLocale(false);
-        return source;
-    }
-
-    @PostConstruct
-    void validateCredentials() {
+    private void validateCredentials() {
         if (botToken == null || botToken.isBlank() || botUsername == null || botUsername.isBlank()) {
             throw new IllegalStateException(
                     "Telegram bot is enabled but telegram.bot.token or telegram.bot.username is empty. "
