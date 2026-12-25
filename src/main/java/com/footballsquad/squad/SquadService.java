@@ -48,11 +48,22 @@ public class SquadService {
 
         var match = matchService.findById(command.matchId())
                 .orElseThrow(() -> new MatchNotFoundException(command.matchId()));
+        // NOTE: There is a TOCTOU window between this status check and the insert below.
+        // A concurrent MatchService.cancel on the same match may commit in between, leaving
+        // a squad attached to a cancelled match. Accepting this risk at the current scale;
+        // revisit if squads become a hard invariant of matches.
         if (match.status() == MatchStatus.CANCELLED) {
             throw new CannotCreateSquadForCancelledMatchException(command.matchId());
         }
         if (repository.existsByMatchId(command.matchId())) {
             throw new SquadAlreadyExistsException(command.matchId());
+        }
+        if (match.maxPlayers() != null && command.playerIds().size() > match.maxPlayers()) {
+            throw new SquadExceedsMatchCapacityException(
+                    command.matchId(),
+                    match.maxPlayers(),
+                    command.playerIds().size()
+            );
         }
 
         var ratings = new HashMap<UUID, Double>();

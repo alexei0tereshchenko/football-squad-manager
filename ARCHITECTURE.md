@@ -64,6 +64,7 @@ com.footballsquad
 │   ├── SquadCreatedEvent.java
 │   ├── SquadAlreadyExistsException.java
 │   ├── CannotCreateSquadForCancelledMatchException.java
+│   ├── SquadExceedsMatchCapacityException.java
 │   └── internal/
 │       ├── SquadEntity.java
 │       └── SquadRepository.java
@@ -115,6 +116,8 @@ Squad rules:
 
 - One squad per match (`match_id` is unique); creating a squad for a match that already has one
   fails with `SquadAlreadyExistsException`.
+- Squad creation checks match status but does not lock the match row. A concurrent cancellation can race with squad creation (low-risk TOCTOU accepted at current scale).
+- When the match defines `maxPlayers`, squad size may not exceed it; `null` means no capacity limit.
 - Team sizes differ by at most one, and every squad team is non-empty with unique player ids.
 - Balancing heuristic: sort players by rating descending, tie-break by UUID string ascending, then
   assign each player to the team with the smaller rating sum (subject to the maximum team size).
@@ -122,7 +125,8 @@ Squad rules:
 - Player ratings come from outfield averages, else goalkeeping averages, else a default of 5.0.
 - `squad` depends on the public `match` and `rating` APIs; it does not reference their `internal`
   packages.
-- No guest players yet; rebalancing a persisted squad is deferred.
+- squad does not validate that each playerId exists in the player module; guests without a profile are allowed by design.
+- Rebalancing a persisted squad is deferred.
 
 ## Persistence
 

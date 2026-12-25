@@ -8,6 +8,7 @@ import jakarta.persistence.Entity;
 import jakarta.persistence.FetchType;
 import jakarta.persistence.Id;
 import jakarta.persistence.JoinColumn;
+import jakarta.persistence.OrderColumn;
 import jakarta.persistence.Table;
 
 import java.util.ArrayList;
@@ -27,11 +28,13 @@ public class SquadEntity {
 
     @ElementCollection(fetch = FetchType.EAGER)
     @CollectionTable(name = "squad_team_a_players", joinColumns = @JoinColumn(name = "squad_id"))
+    @OrderColumn(name = "position")
     @Column(name = "player_id")
     private List<UUID> teamA = new ArrayList<>();
 
     @ElementCollection(fetch = FetchType.EAGER)
     @CollectionTable(name = "squad_team_b_players", joinColumns = @JoinColumn(name = "squad_id"))
+    @OrderColumn(name = "position")
     @Column(name = "player_id")
     private List<UUID> teamB = new ArrayList<>();
 

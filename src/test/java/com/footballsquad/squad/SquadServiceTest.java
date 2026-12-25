@@ -16,6 +16,8 @@ import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.stream.IntStream;
 
 import static org.assertj.core.api.Assertions.*;
 
@@ -28,7 +30,12 @@ class SquadServiceTest {
     @Autowired RatingService ratingService;
 
     private UUID createMatch() {
-        return matchService.create(new CreateMatchCommand(LocalDateTime.now().plusDays(1), "Pitch 1", 10)).id();
+        return createMatch(10);
+    }
+
+    private UUID createMatch(Integer maxPlayers) {
+        return matchService.create(new CreateMatchCommand(
+                LocalDateTime.now().plusDays(1), "Pitch 1", maxPlayers)).id();
     }
 
     private void rateOutfield(UUID matchId, UUID playerId, UUID raterId, int score) {
@@ -39,16 +46,25 @@ class SquadServiceTest {
     void shouldCreateSquadAndPublishEvent(Scenario scenario) {
         var matchId = createMatch();
         var players = List.of(UUID.randomUUID(), UUID.randomUUID(), UUID.randomUUID(), UUID.randomUUID());
+        var publishedEvent = new AtomicReference<SquadCreatedEvent>();
 
         scenario.stimulate(() -> squadService.create(new CreateSquadCommand(matchId, players)))
                 .andWaitForEventOfType(SquadCreatedEvent.class)
                 .matching(e -> e.matchId().equals(matchId))
-                .toArrive();
+                .toArriveAndVerify(publishedEvent::set);
 
         var saved = squadService.findByMatchId(matchId);
         assertThat(saved).isPresent();
-        assertThat(saved.get().teamA()).hasSize(2);
-        assertThat(saved.get().teamB()).hasSize(2);
+        var squad = saved.get();
+        assertThat(squad.teamA()).hasSize(2);
+        assertThat(squad.teamB()).hasSize(2);
+
+        var event = publishedEvent.get();
+        assertThat(event).isNotNull();
+        assertThat(event.squadId()).isNotNull().isEqualTo(squad.id());
+        assertThat(event.matchId()).isEqualTo(matchId);
+        assertThat(event.teamA()).containsExactly(squad.teamA().toArray(UUID[]::new));
+        assertThat(event.teamB()).containsExactly(squad.teamB().toArray(UUID[]::new));
     }
 
     @Test
@@ -122,5 +138,73 @@ class SquadServiceTest {
         var found = squadService.findByMatchId(matchId);
         assertThat(found).isPresent();
         assertThat(found.get().id()).isEqualTo(created.id());
+    }
+
+    @Test
+    void shouldRejectNullCommand() {
+        assertThatThrownBy(() -> squadService.create(null))
+                .isInstanceOf(NullPointerException.class);
+    }
+
+    @Test
+    void shouldRejectTooManyPlayers() {
+        var matchId = createMatch(4);
+        var players = IntStream.range(0, 5)
+                .mapToObj(i -> UUID.randomUUID())
+                .toList();
+
+        assertThatThrownBy(() -> squadService.create(new CreateSquadCommand(matchId, players)))
+                .isInstanceOf(SquadExceedsMatchCapacityException.class)
+                .hasMessageContaining("capacity 4")
+                .hasMessageContaining("size 5");
+    }
+
+    @Test
+    void shouldAllowExactlyMaxPlayers() {
+        var matchId = createMatch(4);
+        var players = IntStream.range(0, 4)
+                .mapToObj(i -> UUID.randomUUID())
+                .toList();
+
+        var squad = squadService.create(new CreateSquadCommand(matchId, players));
+
+        assertThat(squad.teamA().size() + squad.teamB().size()).isEqualTo(4);
+    }
+
+    @Test
+    void shouldAllowAnyCountWhenMaxPlayersIsNull() {
+        var matchId = createMatch(null);
+        var players = IntStream.range(0, 20)
+                .mapToObj(i -> UUID.randomUUID())
+                .toList();
+
+        var squad = squadService.create(new CreateSquadCommand(matchId, players));
+
+        assertThat(squad.teamA().size() + squad.teamB().size()).isEqualTo(20);
+    }
+
+    @Test
+    void shouldUseGoalkeepingAverageWhenOutfieldIsEmpty() {
+        var matchId = createMatch(4);
+        var p1 = UUID.randomUUID();
+        var p2 = UUID.randomUUID();
+        var p3 = UUID.randomUUID();
+        var p4 = UUID.randomUUID();
+        var rater = UUID.randomUUID();
+        rateOutfield(matchId, p1, rater, 10);
+        rateOutfield(matchId, p2, rater, 8);
+        rateOutfield(matchId, p4, rater, 7);
+        ratingService.submit(new CreateRatingCommand(
+                matchId, p3, rater, null, null, null, 9, null));
+
+        var squad = squadService.create(new CreateSquadCommand(matchId, List.of(p1, p2, p3, p4)));
+
+        assertThat(squad.teamB()).contains(p3);
+        assertThat(squad.teamA()).doesNotContain(p3);
+
+        var effectiveRatings = Map.of(p1, 10.0, p2, 8.0, p3, 9.0, p4, 7.0);
+        double sumA = squad.teamA().stream().mapToDouble(effectiveRatings::get).sum();
+        double sumB = squad.teamB().stream().mapToDouble(effectiveRatings::get).sum();
+        assertThat(sumA).isEqualTo(sumB);
     }
 }
