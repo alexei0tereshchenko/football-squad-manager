@@ -69,11 +69,18 @@ public class TelegramCommandHandler {
             var match = matchService.create(command.get());
             return msg("create_match.success", match.id());
         } catch (IllegalArgumentException ex) {
-            log.warn("Invalid create_match command input: {}", ex.getMessage());
-            return msg("create_match.invalid_input", ex.getMessage());
+            log.warn("Failed to create match from create_match command: {}", ex.getMessage());
+            return msg("create_match.failed");
         }
     }
 
+    /**
+     * Parses the {@code /create_match} arguments using the grammar
+     * {@code create_match <ISO-8601 local datetime> "<location>" <maxPlayers>}.
+     * The location must be double-quoted and may contain spaces; quotes may be escaped as {@code \"}.
+     * Malformed arguments, unclosed quotes, a trailing backslash, or a non-positive player count
+     * produce an empty result.
+     */
     private static Optional<CreateMatchCommand> parseCreateMatchCommand(String arguments) {
         var tokens = parseArguments(arguments);
         if (tokens == null || tokens.size() != 3 || !tokens.get(1).quoted()) {
@@ -124,13 +131,17 @@ public class TelegramCommandHandler {
                 var closed = false;
                 while (index < length) {
                     var character = input.charAt(index++);
-                    if (character == '\\' && index < length) {
-                        var escaped = input.charAt(index);
+                    if (character == '\\') {
+                        if (index >= length) {
+                            return null;
+                        }
+                        var escaped = input.charAt(index++);
                         if (escaped == '"' || escaped == '\\') {
                             value.append(escaped);
-                            index++;
-                            continue;
+                        } else {
+                            value.append('\\').append(escaped);
                         }
+                        continue;
                     }
                     if (character == '"') {
                         closed = true;

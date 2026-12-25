@@ -37,6 +37,16 @@ class TelegramCommandHandlerTest {
         return new TelegramCommandHandler(matchService, testMessages());
     }
 
+    private void assertUsageReply(String commandText) {
+        var messages = testMessages();
+        var reply = new TelegramCommandHandler(matchService, messages).handle(commandText, 123L);
+
+        assertThat(reply).isPresent();
+        assertThat(reply.get()).isEqualTo(
+                messages.getMessage("create_match.usage", null, Locale.forLanguageTag("ru")));
+        verifyNoInteractions(matchService);
+    }
+
     @Test
     void shouldReplyToStartCommand() {
         var messages = testMessages();
@@ -78,15 +88,54 @@ class TelegramCommandHandlerTest {
     }
 
     @Test
-    void shouldReplyWithUsageOnInvalidCreateMatchCommand() {
-        var messages = testMessages();
-        var reply = new TelegramCommandHandler(matchService, messages)
-                .handle("/create_match неверный формат", 123L);
+    void shouldReturnEmptyForBlankOrNullCommandText() {
+        var handler = handler();
 
-        assertThat(reply).isPresent();
-        assertThat(reply.get()).isEqualTo(
-                messages.getMessage("create_match.usage", null, Locale.forLanguageTag("ru")));
+        assertThat(handler.handle(null, 123L)).isEmpty();
+        assertThat(handler.handle("", 123L)).isEmpty();
+        assertThat(handler.handle("   ", 123L)).isEmpty();
         verifyNoInteractions(matchService);
+    }
+
+    @Test
+    void shouldReplyWithUsageOnWrongArgumentCount() {
+        assertUsageReply("/create_match 2026-12-31T20:00 \"Pitch 1\"");
+        assertUsageReply("/create_match 2026-12-31T20:00 \"Pitch 1\" 10 extra");
+    }
+
+    @Test
+    void shouldReplyWithUsageOnUnquotedLocation() {
+        assertUsageReply("/create_match 2026-12-31T20:00 Pitch 10");
+    }
+
+    @Test
+    void shouldReplyWithUsageOnUnclosedQuote() {
+        assertUsageReply("/create_match 2026-12-31T20:00 \"Pitch 1 10");
+    }
+
+    @Test
+    void shouldReplyWithUsageOnTrailingBackslash() {
+        assertUsageReply("/create_match 2026-12-31T20:00 \"Pitch 1\\");
+    }
+
+    @Test
+    void shouldReplyWithUsageOnZeroPlayers() {
+        assertUsageReply("/create_match 2026-12-31T20:00 \"Pitch 1\" 0");
+    }
+
+    @Test
+    void shouldReplyWithUsageOnNegativePlayers() {
+        assertUsageReply("/create_match 2026-12-31T20:00 \"Pitch 1\" -1");
+    }
+
+    @Test
+    void shouldReplyWithUsageOnNonNumericPlayers() {
+        assertUsageReply("/create_match 2026-12-31T20:00 \"Pitch 1\" ten");
+    }
+
+    @Test
+    void shouldReplyWithUsageOnInvalidIsoDatetime() {
+        assertUsageReply("/create_match 2026-13-40T99:99 \"Pitch 1\" 10");
     }
 
     @Test
@@ -100,9 +149,8 @@ class TelegramCommandHandlerTest {
 
         assertThat(reply).isPresent();
         assertThat(reply.get()).isEqualTo(messages.getMessage(
-                "create_match.invalid_input",
-                new Object[]{"max players must be positive"},
-                Locale.forLanguageTag("ru")));
+                "create_match.failed", null, Locale.forLanguageTag("ru")));
+        assertThat(reply.get()).doesNotContain("max players must be positive");
     }
 
     @Test
@@ -112,9 +160,11 @@ class TelegramCommandHandlerTest {
 
         var welcome = messages.getMessage("start.welcome", null, locale);
         var usage = messages.getMessage("create_match.usage", null, locale);
+        var failed = messages.getMessage("create_match.failed", null, locale);
 
         assertThat(welcome).isNotBlank().isNotEqualTo("start.welcome");
         assertThat(usage).isNotBlank().isNotEqualTo("create_match.usage");
+        assertThat(failed).isNotBlank().isNotEqualTo("create_match.failed");
     }
 
     @Test
