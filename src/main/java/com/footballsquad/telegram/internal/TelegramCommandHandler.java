@@ -25,15 +25,14 @@ public class TelegramCommandHandler {
     private final MatchService matchService;
     private final MessageSource messages;
     private final String botUsername;
-    private final Locale locale = Locale.forLanguageTag("ru");
 
     public TelegramCommandHandler(
             MatchService matchService,
             @Qualifier("telegramMessageSource") MessageSource messages,
-            @Value("${telegram.bot.username}") String botUsername) {
+            @Value("${telegram.bot.username:}") String botUsername) {
         this.matchService = Objects.requireNonNull(matchService, "matchService must not be null");
         this.messages = Objects.requireNonNull(messages, "messages must not be null");
-        this.botUsername = botUsername == null ? "" : botUsername.trim().toLowerCase(Locale.ROOT);
+        this.botUsername = TelegramBotUsername.normalize(botUsername);
     }
 
     public Optional<String> handle(String commandText, long chatId) {
@@ -65,7 +64,7 @@ public class TelegramCommandHandler {
     }
 
     private String msg(String key, Object... args) {
-        return messages.getMessage(key, args, locale);
+        return messages.getMessage(key, args, TelegramLocale.TELEGRAM_LOCALE);
     }
 
     /**

@@ -69,10 +69,12 @@ com.footballsquad
 │   └── internal/
 │       ├── SquadEntity.java
 │       └── SquadRepository.java
-├── telegram/                # Partially implemented
-│   ├── TelegramCommandHandler.java
-│   ├── TelegramMessagesConfiguration.java
-│   └── TelegramBot.java
+├── telegram/                # Partially implemented (inbound adapter; no public API)
+│   └── internal/
+│       ├── TelegramBot.java
+│       ├── TelegramCommandHandler.java
+│       ├── TelegramMessagesConfiguration.java
+│       └── TelegramAuthorization.java
 ├── storage/                 # Planned
 ├── sharding/                # Planned / deferred
 └── shared/                  # Planned
@@ -103,7 +105,7 @@ Rating rules:
 - Additional parameters should be added only if UX stays manageable (10–12 players rated after each
   match).
 
-Telegram bot authorization is an optional whitelist of chat ids and user ids. Unauthorized commands are ignored silently (no reply) to avoid leaking the bot's existence.
+Bot authorization is fail-closed. Empty whitelists with allow-all=false block startup. Matching is logical OR across chat and user whitelists. Unauthorized commands are ignored silently (no reply) to avoid leaking the bot's existence.
 
 Telegram username is optional. Normalization and validation rules live in Player.
 
@@ -144,7 +146,7 @@ Telegram adapter:
 - Long polling and the `/start` and `/create_match` commands are implemented. Bot startup is
   controlled by `telegram.bot.enabled` (default false; opt-in).
 - Telegram texts are localized via Spring MessageSource. Russian is the base locale; additional locales can be added by adding telegram/messages_<locale>.properties.
-- Commands received in group chats may include an @botname suffix; the handler strips it before parsing.
+- Commands received in group chats may include an @botname suffix; the handler strips it only when it matches the configured bot username case-insensitively, otherwise the command is ignored.
 - TelegramCommandHandler.handle receives chatId for audit logging. Notification routing to specific chats based on chatId (for MatchCreatedEvent, MatchCancelledEvent, SquadCreatedEvent, etc.) is not yet implemented; this is the planned use of chatId.
 
 ## Persistence

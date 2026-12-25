@@ -1,6 +1,7 @@
 package com.footballsquad.telegram;
 
 import com.footballsquad.TestcontainersConfiguration;
+import com.footballsquad.telegram.internal.TelegramAuthorization;
 import com.footballsquad.telegram.internal.TelegramBot;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -20,7 +21,8 @@ class TelegramBotOptInTest {
     ApplicationContext context;
 
     @Test
-    void telegramBotBeanIsAbsentWhenDisabled() {
+    void telegramBotAndAuthorizationBeansAreAbsentWhenDisabled() {
         assertThat(context.getBeansOfType(TelegramBot.class)).isEmpty();
+        assertThat(context.getBeansOfType(TelegramAuthorization.class)).isEmpty();
     }
 }

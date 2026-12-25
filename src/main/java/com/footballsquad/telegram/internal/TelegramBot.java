@@ -17,7 +17,6 @@ import org.telegram.telegrambots.meta.exceptions.TelegramApiException;
 import org.telegram.telegrambots.meta.generics.TelegramClient;
 
 import java.util.List;
-import java.util.Locale;
 import java.util.Objects;
 
 @Component
@@ -31,7 +30,6 @@ public class TelegramBot implements SpringLongPollingBot, LongPollingUpdateConsu
     private final MessageSource messages;
     private final String botToken;
     private final String botUsername;
-    private final Locale locale = Locale.forLanguageTag("ru");
 
     private volatile TelegramClient telegramClient;
 
@@ -46,16 +44,12 @@ public class TelegramBot implements SpringLongPollingBot, LongPollingUpdateConsu
         this.authorization = Objects.requireNonNull(authorization, "authorization must not be null");
         this.messages = Objects.requireNonNull(messages, "messages must not be null");
         this.botToken = botToken;
-        this.botUsername = botUsername;
+        this.botUsername = TelegramBotUsername.normalize(botUsername);
         validateCredentials();
-        if (!authorization.isRestricted()) {
-            log.warn("Telegram bot is enabled with no allowed-chat-ids or allowed-user-ids configured; "
-                    + "any chat/user can execute commands.");
-        }
     }
 
     private void validateCredentials() {
-        if (botToken == null || botToken.isBlank() || botUsername == null || botUsername.isBlank()) {
+        if (botToken == null || botToken.isBlank() || botUsername.isBlank()) {
             throw new IllegalStateException(
                     "Telegram bot is enabled but telegram.bot.token or telegram.bot.username is empty. "
                             + "Set TELEGRAM_BOT_KEY and TELEGRAM_BOT_USERNAME env vars or disable the bot with "
@@ -86,15 +80,6 @@ public class TelegramBot implements SpringLongPollingBot, LongPollingUpdateConsu
     }
 
     public void onUpdateReceived(Update update) {
-        try {
-            handleUpdate(update);
-        } catch (Exception ex) {
-            log.error("Failed to process Telegram update", ex);
-            sendInternalErrorReply(update);
-        }
-    }
-
-    private void handleUpdate(Update update) {
         if (update == null || !update.hasMessage() || update.getMessage() == null) {
             return;
         }
@@ -110,14 +95,21 @@ public class TelegramBot implements SpringLongPollingBot, LongPollingUpdateConsu
             return;
         }
 
-        var text = message.getText();
-        commandHandler.handle(text, chatId).ifPresent(reply -> {
-            try {
-                sendMessage(chatId, reply);
-            } catch (Exception exception) {
-                log.error("Failed to send Telegram reply to chat {}", chatId, exception);
+        try {
+            var text = message.getText();
+            commandHandler.handle(text, chatId).ifPresent(reply -> {
+                try {
+                    sendMessage(chatId, reply);
+                } catch (Exception exception) {
+                    log.error("Failed to send Telegram reply to chat {}", chatId, exception);
+                }
+            });
+        } catch (Exception ex) {
+            log.error("Failed to process Telegram update", ex);
+            if (authorization.isAllowed(chatId, userId)) {
+                sendInternalErrorReply(update);
             }
-        });
+        }
     }
 
     private void sendInternalErrorReply(Update update) {
@@ -129,7 +121,8 @@ public class TelegramBot implements SpringLongPollingBot, LongPollingUpdateConsu
             if (!message.hasText() || message.getChatId() == null) {
                 return;
             }
-            sendMessage(message.getChatId(), messages.getMessage("telegram.internal_error", null, locale));
+            sendMessage(message.getChatId(),
+                    messages.getMessage("telegram.internal_error", null, TelegramLocale.TELEGRAM_LOCALE));
         } catch (Exception exception) {
             log.error("Failed to send Telegram internal error reply", exception);
         }

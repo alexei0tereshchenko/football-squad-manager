@@ -9,7 +9,6 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
-import org.springframework.context.support.ResourceBundleMessageSource;
 
 import java.time.LocalDateTime;
 import java.util.Locale;
@@ -25,14 +24,6 @@ class TelegramCommandHandlerTest {
     @Mock
     MatchService matchService;
 
-    private static ResourceBundleMessageSource testMessages() {
-        var ms = new ResourceBundleMessageSource();
-        ms.setBasename("telegram/messages");
-        ms.setDefaultEncoding("UTF-8");
-        ms.setFallbackToSystemLocale(false);
-        return ms;
-    }
-
     private static final String TEST_BOT_USERNAME = "football_squad_bot";
 
     private TelegramCommandHandler handler() {
@@ -40,11 +31,11 @@ class TelegramCommandHandlerTest {
     }
 
     private TelegramCommandHandler handler(String botUsername) {
-        return new TelegramCommandHandler(matchService, testMessages(), botUsername);
+        return new TelegramCommandHandler(matchService, TestTelegramMessages.newMessageSource(), botUsername);
     }
 
     private void assertUsageReply(String commandText) {
-        var messages = testMessages();
+        var messages = TestTelegramMessages.newMessageSource();
         var reply = new TelegramCommandHandler(matchService, messages, TEST_BOT_USERNAME).handle(commandText, 123L);
 
         assertThat(reply).isPresent();
@@ -55,7 +46,7 @@ class TelegramCommandHandlerTest {
 
     @Test
     void shouldReplyToStartCommand() {
-        var messages = testMessages();
+        var messages = TestTelegramMessages.newMessageSource();
         var reply = new TelegramCommandHandler(matchService, messages, TEST_BOT_USERNAME).handle("/start", 123L);
 
         assertThat(reply).isPresent();
@@ -109,6 +100,54 @@ class TelegramCommandHandlerTest {
                         "Pitch 1", 10, MatchStatus.SCHEDULED, null));
 
         var reply = handler().handle("/create_match@FOOTBALL_SQUAD_BOT 2026-12-31T20:00 \"Pitch 1\" 10", 123L);
+
+        assertThat(reply).isPresent();
+        assertThat(reply.get()).contains(matchId.toString());
+        verify(matchService).create(new CreateMatchCommand(
+                LocalDateTime.parse("2026-12-31T20:00"), "Pitch 1", 10));
+    }
+
+    @Test
+    void shouldMatchConfiguredBotUsernameWithLeadingAt() {
+        var matchId = UUID.randomUUID();
+        when(matchService.create(any(CreateMatchCommand.class)))
+                .thenReturn(new Match(matchId, LocalDateTime.parse("2026-12-31T20:00"),
+                        "Pitch 1", 10, MatchStatus.SCHEDULED, null));
+
+        var reply = handler("@football_squad_bot")
+                .handle("/create_match@football_squad_bot 2026-12-31T20:00 \"Pitch 1\" 10", 123L);
+
+        assertThat(reply).isPresent();
+        assertThat(reply.get()).contains(matchId.toString());
+        verify(matchService).create(new CreateMatchCommand(
+                LocalDateTime.parse("2026-12-31T20:00"), "Pitch 1", 10));
+    }
+
+    @Test
+    void shouldMatchConfiguredBotUsernameWithSurroundingWhitespace() {
+        var matchId = UUID.randomUUID();
+        when(matchService.create(any(CreateMatchCommand.class)))
+                .thenReturn(new Match(matchId, LocalDateTime.parse("2026-12-31T20:00"),
+                        "Pitch 1", 10, MatchStatus.SCHEDULED, null));
+
+        var reply = handler("  football_squad_bot  ")
+                .handle("/create_match@football_squad_bot 2026-12-31T20:00 \"Pitch 1\" 10", 123L);
+
+        assertThat(reply).isPresent();
+        assertThat(reply.get()).contains(matchId.toString());
+        verify(matchService).create(new CreateMatchCommand(
+                LocalDateTime.parse("2026-12-31T20:00"), "Pitch 1", 10));
+    }
+
+    @Test
+    void shouldMatchConfiguredBotUsernameInUppercase() {
+        var matchId = UUID.randomUUID();
+        when(matchService.create(any(CreateMatchCommand.class)))
+                .thenReturn(new Match(matchId, LocalDateTime.parse("2026-12-31T20:00"),
+                        "Pitch 1", 10, MatchStatus.SCHEDULED, null));
+
+        var reply = handler("FOOTBALL_SQUAD_BOT")
+                .handle("/create_match@football_squad_bot 2026-12-31T20:00 \"Pitch 1\" 10", 123L);
 
         assertThat(reply).isPresent();
         assertThat(reply.get()).contains(matchId.toString());
@@ -191,7 +230,7 @@ class TelegramCommandHandlerTest {
     void shouldReplyWhenMatchServiceRejectsValidation() {
         when(matchService.create(any(CreateMatchCommand.class)))
                 .thenThrow(new IllegalArgumentException("max players must be positive"));
-        var messages = testMessages();
+        var messages = TestTelegramMessages.newMessageSource();
 
         var reply = new TelegramCommandHandler(matchService, messages, TEST_BOT_USERNAME)
                 .handle("/create_match 2026-12-31T20:00 \"Pitch 1\" 10", 123L);
@@ -204,7 +243,7 @@ class TelegramCommandHandlerTest {
 
     @Test
     void shouldResolveNonBlankRussianMessagesFromBundle() {
-        var messages = testMessages();
+        var messages = TestTelegramMessages.newMessageSource();
         var locale = Locale.forLanguageTag("ru");
 
         var welcome = messages.getMessage("start.welcome", null, locale);

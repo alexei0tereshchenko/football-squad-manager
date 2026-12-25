@@ -142,7 +142,7 @@ TELEGRAM_BOT_USERNAME=<bot username without @>
 
 Without `TELEGRAM_BOT_ENABLED=true`, the app runs without the bot.
 
-By default any chat can use the bot. To restrict commands to specific chats/users, set `TELEGRAM_BOT_ALLOWED_CHAT_IDS` and/or `TELEGRAM_BOT_ALLOWED_USER_IDS` (comma-separated IDs) in `.env`.
+By default any chat can use the bot. Telegram access is fail-closed: when the bot is enabled, configure at least one whitelist via `TELEGRAM_BOT_ALLOWED_CHAT_IDS` and/or `TELEGRAM_BOT_ALLOWED_USER_IDS` (comma-separated numeric IDs). When both whitelists are set, matching either the chat or the user is sufficient. For open mode (not recommended for group chats), set `TELEGRAM_BOT_ALLOW_ALL=true`; this fallback applies only when both whitelists are empty.
 
 Common commands:
 

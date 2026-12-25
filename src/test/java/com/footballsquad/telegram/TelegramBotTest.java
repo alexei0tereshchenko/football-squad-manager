@@ -7,7 +7,6 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
-import org.springframework.context.support.ResourceBundleMessageSource;
 import org.telegram.telegrambots.meta.api.methods.send.SendMessage;
 import org.telegram.telegrambots.meta.api.objects.CallbackQuery;
 import org.telegram.telegrambots.meta.api.objects.Update;
@@ -23,6 +22,8 @@ import java.util.Optional;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.Mockito.lenient;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
@@ -70,7 +71,8 @@ class TelegramBotTest {
 
     @Test
     void onUpdateReceivedRepliesWithLocalizedWelcomeToStart() {
-        var welcome = testMessages().getMessage("start.welcome", null, Locale.forLanguageTag("ru"));
+        var welcome = TestTelegramMessages.newMessageSource()
+                .getMessage("start.welcome", null, Locale.forLanguageTag("ru"));
         when(commandHandler.handle("/start", 123L)).thenReturn(Optional.of(welcome));
         var bot = new CapturingTelegramBot(commandHandler);
 
@@ -105,6 +107,18 @@ class TelegramBotTest {
     }
 
     @Test
+    void onUpdateReceivedDoesNotReplyWhenUnauthorizedHandlerWouldThrow() {
+        lenient().when(commandHandler.handle("/start", 999L)).thenThrow(new RuntimeException("handler failed"));
+        var bot = new CapturingTelegramBot(commandHandler, new TelegramAuthorization("123", ""));
+
+        assertThatCode(() -> bot.onUpdateReceived(textUpdate("/start", 999L)))
+                .doesNotThrowAnyException();
+
+        verify(commandHandler, never()).handle("/start", 999L);
+        assertThat(bot.sentMessages()).isEmpty();
+    }
+
+    @Test
     void onUpdateReceivedProcessesAllowedChat() {
         when(commandHandler.handle("/start", 123L)).thenReturn(Optional.of("reply"));
         var bot = new CapturingTelegramBot(commandHandler, new TelegramAuthorization("123", ""));
@@ -128,7 +142,8 @@ class TelegramBotTest {
 
     @Test
     void shouldRejectBlankTokenWhenEnabled() {
-        assertThatThrownBy(() -> new TelegramBot(commandHandler, allowAll(), testMessages(), "", "test_bot"))
+        assertThatThrownBy(() -> new TelegramBot(
+                commandHandler, allowAll(), TestTelegramMessages.newMessageSource(), "", "test_bot"))
                 .isInstanceOf(IllegalStateException.class)
                 .hasMessageContaining("token")
                 .hasMessageContaining("username");
@@ -136,7 +151,8 @@ class TelegramBotTest {
 
     @Test
     void shouldRejectBlankUsernameWhenEnabled() {
-        assertThatThrownBy(() -> new TelegramBot(commandHandler, allowAll(), testMessages(), "test-token", ""))
+        assertThatThrownBy(() -> new TelegramBot(
+                commandHandler, allowAll(), TestTelegramMessages.newMessageSource(), "test-token", ""))
                 .isInstanceOf(IllegalStateException.class)
                 .hasMessageContaining("token")
                 .hasMessageContaining("username");
@@ -144,22 +160,15 @@ class TelegramBotTest {
 
     @Test
     void shouldRejectBlankTokenAndUsernameWhenEnabled() {
-        assertThatThrownBy(() -> new TelegramBot(commandHandler, allowAll(), testMessages(), "", ""))
+        assertThatThrownBy(() -> new TelegramBot(
+                commandHandler, allowAll(), TestTelegramMessages.newMessageSource(), "", ""))
                 .isInstanceOf(IllegalStateException.class)
                 .hasMessageContaining("token")
                 .hasMessageContaining("username");
     }
 
     private static TelegramAuthorization allowAll() {
-        return new TelegramAuthorization("", "");
-    }
-
-    private static ResourceBundleMessageSource testMessages() {
-        var messages = new ResourceBundleMessageSource();
-        messages.setBasename("telegram/messages");
-        messages.setDefaultEncoding("UTF-8");
-        messages.setFallbackToSystemLocale(false);
-        return messages;
+        return new TelegramAuthorization("", "", true);
     }
 
     private static Update textUpdate(String text, long chatId) {
@@ -208,7 +217,7 @@ class TelegramBotTest {
         }
 
         private CapturingTelegramBot(TelegramCommandHandler commandHandler, TelegramAuthorization authorization) {
-            super(commandHandler, authorization, testMessages(), "test-token", "test_bot");
+            super(commandHandler, authorization, TestTelegramMessages.newMessageSource(), "test-token", "test_bot");
         }
 
         private void failExecute(boolean failExecute) {
