@@ -24,6 +24,7 @@ import java.util.Optional;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -81,7 +82,78 @@ class TelegramBotTest {
 
         verify(wizard).handleCallback(42L, 123L, "wizard:date:2026-12-25", bot);
         assertThat(bot.answeredCallbackIds()).containsExactly("cb-1");
+        assertThat(bot.answeredCallbackTexts()).containsExactly((String) null);
         verifyNoInteractions(commandHandler);
+    }
+
+    @Test
+    void onUpdateReceivedAnswersCallbackWhenWizardThrows() {
+        var bot = new CapturingTelegramBot(commandHandler, wizard);
+        doThrow(new RuntimeException("wizard failed")).when(wizard)
+                .handleCallback(42L, 123L, "wizard:confirm", bot);
+
+        assertThatCode(() -> bot.onUpdateReceived(callbackUpdate("cb-1", "wizard:confirm", 123L, 42L)))
+                .doesNotThrowAnyException();
+
+        verify(wizard).handleCallback(42L, 123L, "wizard:confirm", bot);
+        assertThat(bot.answeredCallbackIds()).containsExactly("cb-1");
+        assertThat(bot.answeredCallbackTexts()).containsExactly((String) null);
+    }
+
+    @Test
+    void onUpdateReceivedIgnoresCreateMatchAddressedToAnotherBot() {
+        var bot = new CapturingTelegramBot(commandHandler, wizard);
+
+        bot.onUpdateReceived(textUpdate("/create_match@other_bot", 123L, 42L));
+
+        verifyNoInteractions(wizard, commandHandler);
+        assertThat(bot.sentMessages()).isEmpty();
+    }
+
+    @Test
+    void onUpdateReceivedIgnoresCancelAddressedToAnotherBot() {
+        var bot = new CapturingTelegramBot(commandHandler, wizard);
+
+        bot.onUpdateReceived(textUpdate("/cancel@other_bot", 123L, 42L));
+
+        verifyNoInteractions(wizard, commandHandler);
+        assertThat(bot.sentMessages()).isEmpty();
+    }
+
+    @Test
+    void onUpdateReceivedStartsWizardForCreateMatchAddressedToThisBot() {
+        var bot = new CapturingTelegramBot(commandHandler, wizard);
+
+        bot.onUpdateReceived(textUpdate("/create_match@TEST_BOT", 123L, 42L));
+
+        verify(wizard).start(42L, 123L, bot);
+        verifyNoInteractions(commandHandler);
+    }
+
+    @Test
+    void onUpdateReceivedDelegatesCreateMatchWithArgumentsToCommandHandler() {
+        var text = "/create_match 2026-12-31T20:00 \"Pitch 1\" 10";
+        when(commandHandler.handle(text, 123L)).thenReturn(Optional.of("created"));
+        var bot = new CapturingTelegramBot(commandHandler, wizard);
+
+        bot.onUpdateReceived(textUpdate(text, 123L, 42L));
+
+        verify(commandHandler).handle(text, 123L);
+        verifyNoInteractions(wizard);
+        assertThat(bot.sentMessages()).extracting(SendMessage::getText).containsExactly("created");
+    }
+
+    @Test
+    void onUpdateReceivedDelegatesCreateMatchWithArgumentsAndThisBotSuffixToCommandHandler() {
+        var text = "/create_match@test_bot 2026-12-31T20:00 \"Pitch 1\" 10";
+        when(commandHandler.handle(text, 123L)).thenReturn(Optional.of("created"));
+        var bot = new CapturingTelegramBot(commandHandler, wizard);
+
+        bot.onUpdateReceived(textUpdate(text, 123L, 42L));
+
+        verify(commandHandler).handle(text, 123L);
+        verifyNoInteractions(wizard);
+        assertThat(bot.sentMessages()).extracting(SendMessage::getText).containsExactly("created");
     }
 
     @Test
@@ -111,7 +183,8 @@ class TelegramBotTest {
         bot.onUpdateReceived(callbackUpdate("cb-1", "wizard:date:2026-12-25", 999L, 42L));
 
         verifyNoInteractions(wizard, commandHandler);
-        assertThat(bot.answeredCallbackIds()).isEmpty();
+        assertThat(bot.answeredCallbackIds()).containsExactly("cb-1");
+        assertThat(bot.answeredCallbackTexts()).containsExactly((String) null);
     }
 
     @Test
@@ -265,6 +338,7 @@ class TelegramBotTest {
 
         private final List<SendMessage> sentMessages = new ArrayList<>();
         private final List<String> answeredCallbackIds = new ArrayList<>();
+        private final List<String> answeredCallbackTexts = new ArrayList<>();
         private boolean failExecute;
 
         private CapturingTelegramBot(TelegramCommandHandler commandHandler, TelegramWizard wizard) {
@@ -291,6 +365,10 @@ class TelegramBotTest {
             return answeredCallbackIds;
         }
 
+        private List<String> answeredCallbackTexts() {
+            return answeredCallbackTexts;
+        }
+
         @Override
         protected Message execute(SendMessage message) {
             if (failExecute) {
@@ -307,6 +385,7 @@ class TelegramBotTest {
         @Override
         protected void execute(AnswerCallbackQuery message) {
             answeredCallbackIds.add(message.getCallbackQueryId());
+            answeredCallbackTexts.add(message.getText());
         }
     }
 }

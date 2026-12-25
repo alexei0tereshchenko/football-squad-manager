@@ -18,11 +18,14 @@ import org.telegram.telegrambots.meta.api.objects.replykeyboard.InlineKeyboardMa
 import org.telegram.telegrambots.meta.api.objects.replykeyboard.ReplyKeyboard;
 import org.telegram.telegrambots.meta.api.objects.replykeyboard.buttons.InlineKeyboardButton;
 
+import java.time.Duration;
+import java.time.Instant;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.LocalTime;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.UUID;
 import java.util.stream.IntStream;
 
@@ -263,6 +266,150 @@ class TelegramWizardTest {
     }
 
     @Test
+    void shouldIgnoreTimeCallbackBeforeDateStep() {
+        stubMessageIds();
+        wizard.start(USER_ID, CHAT_ID, sender);
+        clearInvocations(sender);
+
+        wizard.handleCallback(USER_ID, CHAT_ID, "wizard:time:20:00", sender);
+
+        verifyNoInteractions(sender);
+
+        var today = LocalDate.now();
+        wizard.handleCallback(USER_ID, CHAT_ID, "wizard:date:" + today, sender);
+        verify(sender).editMessageText(
+                eq(CHAT_ID), eq(PROMPT_MESSAGE_ID), eq(msg("wizard.time.prompt")), any(InlineKeyboardMarkup.class));
+    }
+
+    @Test
+    void shouldIgnoreConfirmCallbackBeforeDateStep() {
+        stubMessageIds();
+        wizard.start(USER_ID, CHAT_ID, sender);
+        clearInvocations(sender);
+
+        wizard.handleCallback(USER_ID, CHAT_ID, "wizard:confirm", sender);
+
+        verifyNoInteractions(matchService, sender);
+    }
+
+    @Test
+    void shouldIgnoreConfirmCallbackAtTimeStep() {
+        stubMessageIds();
+        advanceToTimeStep();
+        clearInvocations(sender);
+
+        wizard.handleCallback(USER_ID, CHAT_ID, "wizard:confirm", sender);
+
+        verifyNoInteractions(matchService, sender);
+    }
+
+    @Test
+    void shouldIgnoreConfirmCallbackWhenRequiredFieldsAreMissing() throws Exception {
+        stubMessageIds();
+        advanceToConfirmStep();
+        setDraftField(activeDraft(), "location", null);
+        clearInvocations(sender);
+
+        wizard.handleCallback(USER_ID, CHAT_ID, "wizard:confirm", sender);
+
+        verifyNoInteractions(matchService, sender);
+    }
+
+    @Test
+    void shouldIsolateDraftsByChatAndUser() {
+        when(sender.sendMessage(eq(1L), anyString(), any(ReplyKeyboard.class))).thenReturn(10);
+        wizard.start(2L, 1L, sender);
+        clearInvocations(sender);
+
+        wizard.handleText(2L, 3L, "Поле 1", sender);
+        wizard.handleCallback(2L, 3L, "wizard:date:" + LocalDate.now(), sender);
+        wizard.handleText(99L, 1L, "Поле 1", sender);
+
+        verifyNoInteractions(sender);
+    }
+
+    @Test
+    void shouldCleanUpPreviousDraftWhenStartingAgain() {
+        stubMessageIds();
+        advanceToLocationStep();
+        clearInvocations(sender);
+
+        wizard.start(USER_ID, CHAT_ID, sender);
+
+        verify(sender).editMessageText(
+                CHAT_ID, PROMPT_MESSAGE_ID, msg("wizard.cancelled"), null);
+        verify(sender).deleteMessage(CHAT_ID, LOCATION_FORCE_REPLY_ID);
+        verify(sender).sendMessage(
+                eq(CHAT_ID), eq(msg("wizard.date.prompt")), any(ReplyKeyboard.class));
+    }
+
+    @Test
+    void shouldCleanUpPreviousForceReplyOnInvalidLocationRetry() {
+        stubMessageIds();
+        advanceToLocationStep();
+        clearInvocations(sender);
+
+        wizard.handleText(USER_ID, CHAT_ID, "   ", sender);
+
+        verify(sender).deleteMessage(CHAT_ID, LOCATION_FORCE_REPLY_ID);
+        verify(sender).sendMessage(
+                eq(CHAT_ID), eq(msg("wizard.invalid_location")), any(ReplyKeyboard.class));
+
+        clearInvocations(sender);
+        wizard.handleText(USER_ID, CHAT_ID, "", sender);
+
+        verify(sender).deleteMessage(CHAT_ID, MAX_PLAYERS_FORCE_REPLY_ID);
+        verify(sender).sendMessage(
+                eq(CHAT_ID), eq(msg("wizard.invalid_location")), any(ReplyKeyboard.class));
+    }
+
+    @Test
+    void shouldReplyWhenCancellingWithoutActiveDraft() {
+        wizard.cancel(USER_ID, CHAT_ID, sender);
+
+        verify(sender).sendMessage(eq(CHAT_ID), eq(msg("wizard.not_active")), isNull());
+    }
+
+    @Test
+    void shouldCleanUpExpiredDraftAndIgnoreCallback() throws Exception {
+        stubMessageIds();
+        advanceToLocationStep();
+        setDraftField(activeDraft(), "lastActivityAt",
+                Instant.now().minus(Duration.ofMinutes(31)));
+        clearInvocations(sender);
+
+        wizard.handleCallback(USER_ID, CHAT_ID, "wizard:date:" + LocalDate.now(), sender);
+
+        verify(sender).editMessageText(
+                CHAT_ID, PROMPT_MESSAGE_ID, msg("wizard.cancelled"), null);
+        verify(sender).deleteMessage(CHAT_ID, LOCATION_FORCE_REPLY_ID);
+        verify(sender, never()).editMessageText(
+                eq(CHAT_ID), eq(PROMPT_MESSAGE_ID), eq(msg("wizard.time.prompt")),
+                any(InlineKeyboardMarkup.class));
+
+        clearInvocations(sender);
+        wizard.handleText(USER_ID, CHAT_ID, "Поле 1", sender);
+        verifyNoInteractions(sender);
+    }
+
+    @Test
+    void shouldCleanUpExpiredDraftWhenStartingAgain() throws Exception {
+        stubMessageIds();
+        advanceToLocationStep();
+        setDraftField(activeDraft(), "lastActivityAt",
+                Instant.now().minus(Duration.ofMinutes(31)));
+        clearInvocations(sender);
+
+        wizard.start(USER_ID, CHAT_ID, sender);
+
+        verify(sender).editMessageText(
+                CHAT_ID, PROMPT_MESSAGE_ID, msg("wizard.cancelled"), null);
+        verify(sender).deleteMessage(CHAT_ID, LOCATION_FORCE_REPLY_ID);
+        verify(sender).sendMessage(
+                eq(CHAT_ID), eq(msg("wizard.date.prompt")), any(ReplyKeyboard.class));
+    }
+
+    @Test
     void shouldIgnoreTextWithoutActiveDraft() {
         wizard.handleText(USER_ID, CHAT_ID, "Поле 1", sender);
 
@@ -319,6 +466,20 @@ class TelegramWizardTest {
 
     private String msg(String key, Object... args) {
         return messages.getMessage(key, args, LOCALE);
+    }
+
+    private Object activeDraft() throws Exception {
+        var field = TelegramWizard.class.getDeclaredField("drafts");
+        field.setAccessible(true);
+        var drafts = (Map<?, ?>) field.get(wizard);
+        assertThat(drafts).hasSize(1);
+        return drafts.values().iterator().next();
+    }
+
+    private static void setDraftField(Object draft, String fieldName, Object value) throws Exception {
+        var field = draft.getClass().getDeclaredField(fieldName);
+        field.setAccessible(true);
+        field.set(draft, value);
     }
 
     private static List<InlineKeyboardButton> buttons(InlineKeyboardMarkup keyboard) {

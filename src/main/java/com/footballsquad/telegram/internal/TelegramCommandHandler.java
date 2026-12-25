@@ -13,7 +13,6 @@ import java.time.LocalDateTime;
 import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Locale;
 import java.util.Objects;
 import java.util.Optional;
 
@@ -32,7 +31,7 @@ public class TelegramCommandHandler {
             @Value("${telegram.bot.username:}") String botUsername) {
         this.matchService = Objects.requireNonNull(matchService, "matchService must not be null");
         this.messages = Objects.requireNonNull(messages, "messages must not be null");
-        this.botUsername = TelegramBotUsername.normalize(botUsername);
+        this.botUsername = TelegramCommandParser.normalizeBotUsername(botUsername);
     }
 
     public Optional<String> handle(String commandText, long chatId) {
@@ -42,23 +41,14 @@ public class TelegramCommandHandler {
 
         log.debug("Telegram command in chat {}: {}", chatId, commandText);
 
-        var trimmed = commandText.trim();
-        var separator = firstWhitespace(trimmed);
-        var command = separator < 0 ? trimmed : trimmed.substring(0, separator);
-        var arguments = separator < 0 ? "" : trimmed.substring(separator).trim();
-        var botSuffixIndex = command.indexOf('@');
-        if (botSuffixIndex >= 0) {
-            var suffix = command.substring(botSuffixIndex + 1);
-            if (botUsername.isEmpty() || suffix.isEmpty()
-                    || !botUsername.equals(suffix.toLowerCase(Locale.ROOT))) {
-                return Optional.empty();
-            }
-            command = command.substring(0, botSuffixIndex);
+        var parsed = TelegramCommandParser.parse(commandText, botUsername);
+        if (parsed.isEmpty()) {
+            return Optional.empty();
         }
 
-        return switch (command) {
+        return switch (parsed.get().name()) {
             case "/start" -> Optional.of(msg("start.welcome"));
-            case "/create_match" -> Optional.of(handleCreateMatch(arguments));
+            case "/create_match" -> Optional.of(handleCreateMatch(parsed.get().args()));
             default -> Optional.empty();
         };
     }
@@ -116,15 +106,6 @@ public class TelegramCommandHandler {
         } catch (DateTimeParseException | NumberFormatException exception) {
             return Optional.empty();
         }
-    }
-
-    private static int firstWhitespace(String value) {
-        for (var index = 0; index < value.length(); index++) {
-            if (Character.isWhitespace(value.charAt(index))) {
-                return index;
-            }
-        }
-        return -1;
     }
 
     private static List<Token> parseArguments(String input) {

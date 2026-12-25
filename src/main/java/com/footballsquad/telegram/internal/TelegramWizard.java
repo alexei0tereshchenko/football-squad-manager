@@ -12,6 +12,8 @@ import org.telegram.telegrambots.meta.api.objects.replykeyboard.InlineKeyboardMa
 import org.telegram.telegrambots.meta.api.objects.replykeyboard.buttons.InlineKeyboardButton;
 import org.telegram.telegrambots.meta.api.objects.replykeyboard.buttons.InlineKeyboardRow;
 
+import java.time.Duration;
+import java.time.Instant;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.LocalTime;
@@ -29,12 +31,13 @@ public class TelegramWizard {
 
     private static final Logger log = LoggerFactory.getLogger(TelegramWizard.class);
     private static final Locale LOCALE = Locale.forLanguageTag("ru");
+    private static final Duration DRAFT_TTL = Duration.ofMinutes(30);
     private static final DateTimeFormatter DATE_BUTTON_FORMATTER = DateTimeFormatter.ofPattern("dd.MM");
     private static final List<String> TIME_OPTIONS = List.of("18:00", "19:00", "20:00", "21:00", "22:00");
 
     private final MatchService matchService;
     private final MessageSource messages;
-    private final Map<Long, Draft> drafts = new ConcurrentHashMap<>();
+    private final Map<DraftKey, Draft> drafts = new ConcurrentHashMap<>();
 
     public TelegramWizard(
             MatchService matchService,
@@ -44,27 +47,39 @@ public class TelegramWizard {
     }
 
     public void start(long userId, long chatId, TelegramMessageSender sender) {
+        var key = new DraftKey(chatId, userId);
+        var previous = drafts.remove(key);
+        if (previous != null) {
+            cleanupDraft(previous, sender);
+        }
+
         var draft = new Draft();
         draft.chatId = chatId;
         draft.step = Step.WAITING_DATE;
+        draft.lastActivityAt = Instant.now();
         draft.messageId = sender.sendMessage(chatId, msg("wizard.date.prompt"), dateKeyboard());
-        drafts.put(userId, draft);
+        drafts.put(key, draft);
     }
 
     public void handleCallback(long userId, long chatId, String data, TelegramMessageSender sender) {
         if (data == null) {
             return;
         }
-        var draft = drafts.get(userId);
+        var key = new DraftKey(chatId, userId);
+        var draft = getActiveDraft(key, chatId, sender);
         if (draft == null) {
             return;
         }
 
         if (data.startsWith("wizard:date:")) {
+            if (draft.step != Step.WAITING_DATE) {
+                return;
+            }
             try {
                 var date = LocalDate.parse(data.substring("wizard:date:".length()));
                 draft.date = date;
                 draft.step = Step.WAITING_TIME;
+                draft.lastActivityAt = Instant.now();
                 sender.editMessageText(chatId, draft.messageId, msg("wizard.time.prompt"), timeKeyboard());
             } catch (DateTimeParseException exception) {
                 log.debug("Ignoring malformed wizard date callback: {}", data);
@@ -72,10 +87,14 @@ public class TelegramWizard {
             return;
         }
         if (data.startsWith("wizard:time:")) {
+            if (draft.step != Step.WAITING_TIME || draft.date == null) {
+                return;
+            }
             try {
                 var time = LocalTime.parse(data.substring("wizard:time:".length()));
                 draft.time = time;
                 draft.step = Step.WAITING_LOCATION;
+                draft.lastActivityAt = Instant.now();
                 sender.editMessageText(chatId, draft.messageId, msg("wizard.location.prompt"), null);
                 draft.forceReplyMessageId = sender.sendMessage(
                         chatId, msg("wizard.location.force_reply"), forceReplyKeyboard());
@@ -85,18 +104,22 @@ public class TelegramWizard {
             return;
         }
         if ("wizard:confirm".equals(data)) {
+            if (!canConfirm(draft)) {
+                return;
+            }
             try {
                 var match = matchService.create(new CreateMatchCommand(
                         LocalDateTime.of(draft.date, draft.time), draft.location, draft.maxPlayers));
+                draft.lastActivityAt = Instant.now();
                 sender.editMessageText(chatId, draft.messageId, msg("create_match.success", match.id()), null);
-                if (draft.forceReplyMessageId != null) {
-                    sender.deleteMessage(chatId, draft.forceReplyMessageId);
-                }
-                drafts.remove(userId);
+                deleteForceReply(draft, chatId, sender);
+                drafts.remove(key, draft);
             } catch (RuntimeException exception) {
                 log.error("Failed to create match from Telegram wizard for chat {}", chatId, exception);
+                draft.lastActivityAt = Instant.now();
                 sender.editMessageText(chatId, draft.messageId, msg("wizard.error"), null);
-                drafts.remove(userId);
+                deleteForceReply(draft, chatId, sender);
+                drafts.remove(key, draft);
             }
             return;
         }
@@ -106,65 +129,106 @@ public class TelegramWizard {
     }
 
     public void handleText(long userId, long chatId, String text, TelegramMessageSender sender) {
-        var draft = drafts.get(userId);
-        if (draft == null) {
+        var key = new DraftKey(chatId, userId);
+        var draft = getActiveDraft(key, chatId, sender);
+        if (draft == null || (draft.step != Step.WAITING_LOCATION && draft.step != Step.WAITING_MAX_PLAYERS)) {
             return;
         }
 
         var normalized = text == null ? "" : text.trim();
         if (draft.step == Step.WAITING_LOCATION) {
             if (normalized.isBlank()) {
-                draft.forceReplyMessageId = sender.sendMessage(
-                        chatId, msg("wizard.invalid_location"), forceReplyKeyboard());
+                replaceForceReply(draft, chatId, msg("wizard.invalid_location"), sender);
                 return;
             }
             draft.location = normalized;
-            if (draft.forceReplyMessageId != null) {
-                sender.deleteMessage(chatId, draft.forceReplyMessageId);
-            }
+            deleteForceReply(draft, chatId, sender);
             draft.step = Step.WAITING_MAX_PLAYERS;
+            draft.lastActivityAt = Instant.now();
             sender.editMessageText(chatId, draft.messageId, msg("wizard.max_players.prompt"), null);
             draft.forceReplyMessageId = sender.sendMessage(
                     chatId, msg("wizard.max_players.force_reply"), forceReplyKeyboard());
             return;
         }
-        if (draft.step == Step.WAITING_MAX_PLAYERS) {
-            Integer maxPlayers;
-            try {
-                maxPlayers = Integer.parseInt(normalized);
-            } catch (NumberFormatException exception) {
-                maxPlayers = null;
-            }
-            if (maxPlayers == null || maxPlayers <= 0) {
-                draft.forceReplyMessageId = sender.sendMessage(
-                        chatId, msg("wizard.invalid_max_players"), forceReplyKeyboard());
-                return;
-            }
-            draft.maxPlayers = maxPlayers;
-            if (draft.forceReplyMessageId != null) {
-                sender.deleteMessage(chatId, draft.forceReplyMessageId);
-                draft.forceReplyMessageId = null;
-            }
-            draft.step = Step.CONFIRM;
-            sender.editMessageText(
-                    chatId,
-                    draft.messageId,
-                    msg("wizard.confirm.prompt", draft.date, draft.time, draft.location, draft.maxPlayers),
-                    confirmKeyboard());
+
+        Integer maxPlayers;
+        try {
+            maxPlayers = Integer.parseInt(normalized);
+        } catch (NumberFormatException exception) {
+            maxPlayers = null;
         }
+        if (maxPlayers == null || maxPlayers <= 0) {
+            replaceForceReply(draft, chatId, msg("wizard.invalid_max_players"), sender);
+            return;
+        }
+        draft.maxPlayers = maxPlayers;
+        deleteForceReply(draft, chatId, sender);
+        draft.step = Step.CONFIRM;
+        draft.lastActivityAt = Instant.now();
+        sender.editMessageText(
+                chatId,
+                draft.messageId,
+                msg("wizard.confirm.prompt", draft.date, draft.time, draft.location, draft.maxPlayers),
+                confirmKeyboard());
     }
 
     public void cancel(long userId, long chatId, TelegramMessageSender sender) {
-        var draft = drafts.get(userId);
+        var key = new DraftKey(chatId, userId);
+        var draft = getActiveDraft(key, chatId, sender);
         if (draft == null) {
+            sender.sendMessage(chatId, msg("wizard.not_active"), null);
             return;
         }
 
-        sender.editMessageText(chatId, draft.messageId, msg("wizard.cancelled"), null);
+        draft.lastActivityAt = Instant.now();
+        cleanupDraft(draft, sender);
+        drafts.remove(key, draft);
+    }
+
+    private Draft getActiveDraft(DraftKey key, long chatId, TelegramMessageSender sender) {
+        var draft = drafts.get(key);
+        if (draft == null || draft.chatId != chatId) {
+            return null;
+        }
+        if (isExpired(draft)) {
+            if (drafts.remove(key, draft)) {
+                cleanupDraft(draft, sender);
+            }
+            return null;
+        }
+        return draft;
+    }
+
+    private static boolean isExpired(Draft draft) {
+        return draft.lastActivityAt != null
+                && draft.lastActivityAt.plus(DRAFT_TTL).isBefore(Instant.now());
+    }
+
+    private static boolean canConfirm(Draft draft) {
+        return draft.step == Step.CONFIRM
+                && draft.date != null
+                && draft.time != null
+                && draft.location != null
+                && !draft.location.isBlank()
+                && draft.maxPlayers != null
+                && draft.maxPlayers > 0;
+    }
+
+    private void cleanupDraft(Draft draft, TelegramMessageSender sender) {
+        sender.editMessageText(draft.chatId, draft.messageId, msg("wizard.cancelled"), null);
+        deleteForceReply(draft, draft.chatId, sender);
+    }
+
+    private void replaceForceReply(Draft draft, long chatId, String text, TelegramMessageSender sender) {
+        deleteForceReply(draft, chatId, sender);
+        draft.forceReplyMessageId = sender.sendMessage(chatId, text, forceReplyKeyboard());
+    }
+
+    private void deleteForceReply(Draft draft, long chatId, TelegramMessageSender sender) {
         if (draft.forceReplyMessageId != null) {
             sender.deleteMessage(chatId, draft.forceReplyMessageId);
+            draft.forceReplyMessageId = null;
         }
-        drafts.remove(userId);
     }
 
     private String msg(String key, Object... args) {
@@ -228,6 +292,9 @@ public class TelegramWizard {
         return ForceReplyKeyboard.builder().selective(true).build();
     }
 
+    record DraftKey(long chatId, long userId) {
+    }
+
     private enum Step {
         WAITING_DATE,
         WAITING_TIME,
@@ -245,5 +312,6 @@ public class TelegramWizard {
         LocalTime time;
         String location;
         Integer maxPlayers;
+        Instant lastActivityAt;
     }
 }
