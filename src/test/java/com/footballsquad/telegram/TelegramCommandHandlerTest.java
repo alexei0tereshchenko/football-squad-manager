@@ -33,13 +33,19 @@ class TelegramCommandHandlerTest {
         return ms;
     }
 
+    private static final String TEST_BOT_USERNAME = "football_squad_bot";
+
     private TelegramCommandHandler handler() {
-        return new TelegramCommandHandler(matchService, testMessages());
+        return handler(TEST_BOT_USERNAME);
+    }
+
+    private TelegramCommandHandler handler(String botUsername) {
+        return new TelegramCommandHandler(matchService, testMessages(), botUsername);
     }
 
     private void assertUsageReply(String commandText) {
         var messages = testMessages();
-        var reply = new TelegramCommandHandler(matchService, messages).handle(commandText, 123L);
+        var reply = new TelegramCommandHandler(matchService, messages, TEST_BOT_USERNAME).handle(commandText, 123L);
 
         assertThat(reply).isPresent();
         assertThat(reply.get()).isEqualTo(
@@ -50,7 +56,7 @@ class TelegramCommandHandlerTest {
     @Test
     void shouldReplyToStartCommand() {
         var messages = testMessages();
-        var reply = new TelegramCommandHandler(matchService, messages).handle("/start", 123L);
+        var reply = new TelegramCommandHandler(matchService, messages, TEST_BOT_USERNAME).handle("/start", 123L);
 
         assertThat(reply).isPresent();
         assertThat(reply.get()).isEqualTo(
@@ -80,6 +86,29 @@ class TelegramCommandHandlerTest {
                         "Pitch 1", 10, MatchStatus.SCHEDULED, null));
 
         var reply = handler().handle("/create_match@football_squad_bot 2026-12-31T20:00 \"Pitch 1\" 10", 123L);
+
+        assertThat(reply).isPresent();
+        assertThat(reply.get()).contains(matchId.toString());
+        verify(matchService).create(new CreateMatchCommand(
+                LocalDateTime.parse("2026-12-31T20:00"), "Pitch 1", 10));
+    }
+
+    @Test
+    void shouldIgnoreCommandAddressedToAnotherBot() {
+        var reply = handler().handle("/create_match@other_bot 2026-12-31T20:00 \"Pitch 1\" 10", 123L);
+
+        assertThat(reply).isEmpty();
+        verifyNoInteractions(matchService);
+    }
+
+    @Test
+    void shouldAcceptBotNameSuffixCaseInsensitively() {
+        var matchId = UUID.randomUUID();
+        when(matchService.create(any(CreateMatchCommand.class)))
+                .thenReturn(new Match(matchId, LocalDateTime.parse("2026-12-31T20:00"),
+                        "Pitch 1", 10, MatchStatus.SCHEDULED, null));
+
+        var reply = handler().handle("/create_match@FOOTBALL_SQUAD_BOT 2026-12-31T20:00 \"Pitch 1\" 10", 123L);
 
         assertThat(reply).isPresent();
         assertThat(reply.get()).contains(matchId.toString());
@@ -119,6 +148,26 @@ class TelegramCommandHandlerTest {
     }
 
     @Test
+    void shouldReplyWithUsageOnBlankQuotedLocation() {
+        assertUsageReply("/create_match 2026-12-31T20:00 \"   \" 10");
+    }
+
+    @Test
+    void shouldAcceptEscapedQuoteInLocation() {
+        var matchId = UUID.randomUUID();
+        when(matchService.create(any(CreateMatchCommand.class)))
+                .thenReturn(new Match(matchId, LocalDateTime.parse("2026-12-31T20:00"),
+                        "Pitch \"A\"", 10, MatchStatus.SCHEDULED, null));
+
+        var reply = handler().handle("/create_match 2026-12-31T20:00 \"Pitch \\\"A\\\"\" 10", 123L);
+
+        assertThat(reply).isPresent();
+        assertThat(reply.get()).contains(matchId.toString());
+        verify(matchService).create(new CreateMatchCommand(
+                LocalDateTime.parse("2026-12-31T20:00"), "Pitch \"A\"", 10));
+    }
+
+    @Test
     void shouldReplyWithUsageOnZeroPlayers() {
         assertUsageReply("/create_match 2026-12-31T20:00 \"Pitch 1\" 0");
     }
@@ -144,7 +193,7 @@ class TelegramCommandHandlerTest {
                 .thenThrow(new IllegalArgumentException("max players must be positive"));
         var messages = testMessages();
 
-        var reply = new TelegramCommandHandler(matchService, messages)
+        var reply = new TelegramCommandHandler(matchService, messages, TEST_BOT_USERNAME)
                 .handle("/create_match 2026-12-31T20:00 \"Pitch 1\" 10", 123L);
 
         assertThat(reply).isPresent();

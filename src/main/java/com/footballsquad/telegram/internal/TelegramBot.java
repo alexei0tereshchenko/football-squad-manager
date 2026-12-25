@@ -27,6 +27,7 @@ public class TelegramBot implements SpringLongPollingBot, LongPollingUpdateConsu
     private static final Logger log = LoggerFactory.getLogger(TelegramBot.class);
 
     private final TelegramCommandHandler commandHandler;
+    private final TelegramAuthorization authorization;
     private final MessageSource messages;
     private final String botToken;
     private final String botUsername;
@@ -37,14 +38,20 @@ public class TelegramBot implements SpringLongPollingBot, LongPollingUpdateConsu
     @Autowired
     public TelegramBot(
             TelegramCommandHandler commandHandler,
+            TelegramAuthorization authorization,
             @Qualifier("telegramMessageSource") MessageSource messages,
             @Value("${telegram.bot.token:}") String botToken,
             @Value("${telegram.bot.username:}") String botUsername) {
         this.commandHandler = Objects.requireNonNull(commandHandler, "commandHandler must not be null");
+        this.authorization = Objects.requireNonNull(authorization, "authorization must not be null");
         this.messages = Objects.requireNonNull(messages, "messages must not be null");
         this.botToken = botToken;
         this.botUsername = botUsername;
         validateCredentials();
+        if (!authorization.isRestricted()) {
+            log.warn("Telegram bot is enabled with no allowed-chat-ids or allowed-user-ids configured; "
+                    + "any chat/user can execute commands.");
+        }
     }
 
     private void validateCredentials() {
@@ -96,8 +103,14 @@ public class TelegramBot implements SpringLongPollingBot, LongPollingUpdateConsu
             return;
         }
 
-        var text = message.getText();
         var chatId = message.getChatId();
+        var userId = message.getFrom() != null ? message.getFrom().getId() : null;
+        if (!authorization.isAllowed(chatId, userId)) {
+            log.info("Ignoring Telegram command from unauthorized chat {} (user {})", chatId, userId);
+            return;
+        }
+
+        var text = message.getText();
         commandHandler.handle(text, chatId).ifPresent(reply -> {
             try {
                 sendMessage(chatId, reply);

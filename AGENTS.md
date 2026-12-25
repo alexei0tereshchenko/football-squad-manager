@@ -42,6 +42,7 @@
 - `PlayerCreatedEvent` is published only after commit; `PlayerService.create` is transactional.
 - Telegram bot startup is controlled by the `telegram.bot.enabled` property (default false). The bot is opt-in; integration tests run with the bot disabled. The bot token and username come from `telegram.bot.token` / `telegram.bot.username` (env `TELEGRAM_BOT_KEY`, `TELEGRAM_BOT_USERNAME`).
 - Telegram bot texts live in src/main/resources/telegram/messages.properties (Russian base) and are resolved via a module-scoped telegramMessageSource bean.
+- TelegramAuthorization enforces an optional whitelist by chat id / user id; empty lists mean "allow all" (dev mode) and log a startup warning when the bot is enabled without restriction.
 
 ## Naming and packaging quirks
 - Artifact and Spring app name use the intentional-looking spelling `football-squad-manager` in `pom.xml` and `application.properties`; do not "fix" it casually.

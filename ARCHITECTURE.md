@@ -103,6 +103,8 @@ Rating rules:
 - Additional parameters should be added only if UX stays manageable (10–12 players rated after each
   match).
 
+Telegram bot authorization is an optional whitelist of chat ids and user ids. Unauthorized commands are ignored silently (no reply) to avoid leaking the bot's existence.
+
 Telegram username is optional. Normalization and validation rules live in Player.
 
 Player is a public record; persistence details stay in player.internal. This keeps JPA

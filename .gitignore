@@ -61,3 +61,6 @@ replay_pid*
 
 # properties #
 /.env
+
+# debug #
+/docker-compose.debug.yml

@@ -1,5 +1,6 @@
 package com.footballsquad.telegram;
 
+import com.footballsquad.telegram.internal.TelegramAuthorization;
 import com.footballsquad.telegram.internal.TelegramBot;
 import com.footballsquad.telegram.internal.TelegramCommandHandler;
 import org.junit.jupiter.api.Test;
@@ -10,6 +11,7 @@ import org.springframework.context.support.ResourceBundleMessageSource;
 import org.telegram.telegrambots.meta.api.methods.send.SendMessage;
 import org.telegram.telegrambots.meta.api.objects.CallbackQuery;
 import org.telegram.telegrambots.meta.api.objects.Update;
+import org.telegram.telegrambots.meta.api.objects.User;
 import org.telegram.telegrambots.meta.api.objects.chat.Chat;
 import org.telegram.telegrambots.meta.api.objects.message.Message;
 
@@ -21,6 +23,7 @@ import java.util.Optional;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
@@ -92,8 +95,40 @@ class TelegramBotTest {
     }
 
     @Test
+    void onUpdateReceivedIgnoresUnauthorizedChatWithoutReplying() {
+        var bot = new CapturingTelegramBot(commandHandler, new TelegramAuthorization("123", ""));
+
+        bot.onUpdateReceived(textUpdate("/start", 999L));
+
+        verifyNoInteractions(commandHandler);
+        assertThat(bot.sentMessages()).isEmpty();
+    }
+
+    @Test
+    void onUpdateReceivedProcessesAllowedChat() {
+        when(commandHandler.handle("/start", 123L)).thenReturn(Optional.of("reply"));
+        var bot = new CapturingTelegramBot(commandHandler, new TelegramAuthorization("123", ""));
+
+        bot.onUpdateReceived(textUpdate("/start", 123L));
+
+        verify(commandHandler).handle("/start", 123L);
+        assertThat(bot.sentMessages()).hasSize(1);
+    }
+
+    @Test
+    void onUpdateReceivedProcessesAllowedUser() {
+        when(commandHandler.handle("/start", 999L)).thenReturn(Optional.of("reply"));
+        var bot = new CapturingTelegramBot(commandHandler, new TelegramAuthorization("", "42"));
+
+        bot.onUpdateReceived(textUpdate("/start", 999L, 42L));
+
+        verify(commandHandler).handle("/start", 999L);
+        assertThat(bot.sentMessages()).hasSize(1);
+    }
+
+    @Test
     void shouldRejectBlankTokenWhenEnabled() {
-        assertThatThrownBy(() -> new TelegramBot(commandHandler, testMessages(), "", "test_bot"))
+        assertThatThrownBy(() -> new TelegramBot(commandHandler, allowAll(), testMessages(), "", "test_bot"))
                 .isInstanceOf(IllegalStateException.class)
                 .hasMessageContaining("token")
                 .hasMessageContaining("username");
@@ -101,7 +136,7 @@ class TelegramBotTest {
 
     @Test
     void shouldRejectBlankUsernameWhenEnabled() {
-        assertThatThrownBy(() -> new TelegramBot(commandHandler, testMessages(), "test-token", ""))
+        assertThatThrownBy(() -> new TelegramBot(commandHandler, allowAll(), testMessages(), "test-token", ""))
                 .isInstanceOf(IllegalStateException.class)
                 .hasMessageContaining("token")
                 .hasMessageContaining("username");
@@ -109,10 +144,14 @@ class TelegramBotTest {
 
     @Test
     void shouldRejectBlankTokenAndUsernameWhenEnabled() {
-        assertThatThrownBy(() -> new TelegramBot(commandHandler, testMessages(), "", ""))
+        assertThatThrownBy(() -> new TelegramBot(commandHandler, allowAll(), testMessages(), "", ""))
                 .isInstanceOf(IllegalStateException.class)
                 .hasMessageContaining("token")
                 .hasMessageContaining("username");
+    }
+
+    private static TelegramAuthorization allowAll() {
+        return new TelegramAuthorization("", "");
     }
 
     private static ResourceBundleMessageSource testMessages() {
@@ -124,14 +163,20 @@ class TelegramBotTest {
     }
 
     private static Update textUpdate(String text, long chatId) {
-        var message = Message.builder()
+        return textUpdate(text, chatId, null);
+    }
+
+    private static Update textUpdate(String text, long chatId, Long userId) {
+        var builder = Message.builder()
                 .messageId(1)
                 .chat(Chat.builder().id(chatId).type("private").build())
-                .text(text)
-                .build();
+                .text(text);
+        if (userId != null) {
+            builder.from(User.builder().id(userId).isBot(false).firstName("Test").build());
+        }
         var update = new Update();
         update.setUpdateId(1);
-        update.setMessage(message);
+        update.setMessage(builder.build());
         return update;
     }
 
@@ -159,7 +204,11 @@ class TelegramBotTest {
         private boolean failExecute;
 
         private CapturingTelegramBot(TelegramCommandHandler commandHandler) {
-            super(commandHandler, testMessages(), "test-token", "test_bot");
+            this(commandHandler, allowAll());
+        }
+
+        private CapturingTelegramBot(TelegramCommandHandler commandHandler, TelegramAuthorization authorization) {
+            super(commandHandler, authorization, testMessages(), "test-token", "test_bot");
         }
 
         private void failExecute(boolean failExecute) {

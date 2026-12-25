@@ -5,6 +5,7 @@ import com.footballsquad.match.MatchService;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Qualifier;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.MessageSource;
 import org.springframework.stereotype.Service;
 
@@ -23,13 +24,16 @@ public class TelegramCommandHandler {
 
     private final MatchService matchService;
     private final MessageSource messages;
+    private final String botUsername;
     private final Locale locale = Locale.forLanguageTag("ru");
 
     public TelegramCommandHandler(
             MatchService matchService,
-            @Qualifier("telegramMessageSource") MessageSource messages) {
+            @Qualifier("telegramMessageSource") MessageSource messages,
+            @Value("${telegram.bot.username}") String botUsername) {
         this.matchService = Objects.requireNonNull(matchService, "matchService must not be null");
         this.messages = Objects.requireNonNull(messages, "messages must not be null");
+        this.botUsername = botUsername == null ? "" : botUsername.trim().toLowerCase(Locale.ROOT);
     }
 
     public Optional<String> handle(String commandText, long chatId) {
@@ -45,6 +49,11 @@ public class TelegramCommandHandler {
         var arguments = separator < 0 ? "" : trimmed.substring(separator).trim();
         var botSuffixIndex = command.indexOf('@');
         if (botSuffixIndex >= 0) {
+            var suffix = command.substring(botSuffixIndex + 1);
+            if (botUsername.isEmpty() || suffix.isEmpty()
+                    || !botUsername.equals(suffix.toLowerCase(Locale.ROOT))) {
+                return Optional.empty();
+            }
             command = command.substring(0, botSuffixIndex);
         }
 
@@ -59,6 +68,13 @@ public class TelegramCommandHandler {
         return messages.getMessage(key, args, locale);
     }
 
+    /**
+     * Handles validation errors from {@code MatchService.create} without exposing details.
+     * Domain validation errors ({@link IllegalArgumentException}) are mapped to a single
+     * generic {@code create_match.failed} reply. We intentionally do not echo the raw
+     * exception message to Telegram users, to avoid leaking internal details; specific
+     * validation feedback for each constraint is not exposed.
+     */
     private String handleCreateMatch(String arguments) {
         var command = parseCreateMatchCommand(arguments);
         if (command.isEmpty()) {
@@ -89,8 +105,8 @@ public class TelegramCommandHandler {
 
         try {
             var scheduledAt = LocalDateTime.parse(tokens.get(0).value());
-            var location = tokens.get(1).value();
-            if (location.isBlank()) {
+            var location = tokens.get(1).value().trim();
+            if (location.isEmpty()) {
                 return Optional.empty();
             }
             var maxPlayers = Integer.parseInt(tokens.get(2).value());

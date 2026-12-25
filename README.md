@@ -142,6 +142,8 @@ TELEGRAM_BOT_USERNAME=<bot username without @>
 
 Without `TELEGRAM_BOT_ENABLED=true`, the app runs without the bot.
 
+By default any chat can use the bot. To restrict commands to specific chats/users, set `TELEGRAM_BOT_ALLOWED_CHAT_IDS` and/or `TELEGRAM_BOT_ALLOWED_USER_IDS` (comma-separated IDs) in `.env`.
+
 Common commands:
 
 ```powershell
