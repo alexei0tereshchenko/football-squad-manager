@@ -11,7 +11,11 @@ import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionSynchronization;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 
+import java.util.Collection;
+import java.util.HashMap;
+import java.util.IntSummaryStatistics;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
@@ -142,30 +146,72 @@ public class RatingService {
 
     @Transactional(readOnly = true)
     public Optional<Double> averageOutfieldForPlayer(UUID playerId) {
-        var average = repository.findAllByPlayerId(playerId).stream()
-                .map(RatingEntity::toDomain)
-                .filter(Rating::isOutfield)
-                .flatMap(rating -> Stream.of(
-                        rating.finishing(),
-                        rating.attackProgression(),
-                        rating.defending()
-                ))
-                .filter(Objects::nonNull)
-                .mapToInt(Integer::intValue)
-                .average();
-        return average.isPresent() ? Optional.of(average.getAsDouble()) : Optional.empty();
+        return Optional.ofNullable(averageOutfieldByPlayers(List.of(playerId)).get(playerId));
     }
 
     @Transactional(readOnly = true)
     public Optional<Double> averageGoalkeepingForPlayer(UUID playerId) {
-        var average = repository.findAllByPlayerId(playerId).stream()
+        return Optional.ofNullable(averageGoalkeepingByPlayers(List.of(playerId)).get(playerId));
+    }
+
+    @Transactional(readOnly = true)
+    public Map<UUID, Double> averageOutfieldByPlayers(Collection<UUID> playerIds) {
+        Objects.requireNonNull(playerIds, "playerIds must not be null");
+        if (playerIds.isEmpty()) {
+            return Map.of();
+        }
+
+        var statistics = new HashMap<UUID, IntSummaryStatistics>();
+        for (var rating : repository.findAllByPlayerIdIn(playerIds).stream()
                 .map(RatingEntity::toDomain)
-                .filter(Rating::isGoalkeeping)
-                .map(Rating::goalkeeping)
-                .filter(Objects::nonNull)
-                .mapToInt(Integer::intValue)
-                .average();
-        return average.isPresent() ? Optional.of(average.getAsDouble()) : Optional.empty();
+                .toList()) {
+            if (!rating.isOutfield()) {
+                continue;
+            }
+            var playerStatistics = statistics.computeIfAbsent(
+                    rating.playerId(),
+                    playerId -> new IntSummaryStatistics()
+            );
+            Stream.of(rating.finishing(), rating.attackProgression(), rating.defending())
+                    .filter(Objects::nonNull)
+                    .forEach(playerStatistics::accept);
+        }
+
+        var averages = new HashMap<UUID, Double>();
+        statistics.forEach((playerId, playerStatistics) -> {
+            if (playerStatistics.getCount() > 0) {
+                averages.put(playerId, playerStatistics.getAverage());
+            }
+        });
+        return Map.copyOf(averages);
+    }
+
+    @Transactional(readOnly = true)
+    public Map<UUID, Double> averageGoalkeepingByPlayers(Collection<UUID> playerIds) {
+        Objects.requireNonNull(playerIds, "playerIds must not be null");
+        if (playerIds.isEmpty()) {
+            return Map.of();
+        }
+
+        var statistics = new HashMap<UUID, IntSummaryStatistics>();
+        for (var entity : repository.findAllByPlayerIdIn(playerIds)) {
+            var rating = entity.toDomain();
+            if (!rating.isGoalkeeping() || rating.goalkeeping() == null) {
+                continue;
+            }
+            statistics.computeIfAbsent(
+                    rating.playerId(),
+                    playerId -> new IntSummaryStatistics()
+            ).accept(rating.goalkeeping());
+        }
+
+        var averages = new HashMap<UUID, Double>();
+        statistics.forEach((playerId, playerStatistics) -> {
+            if (playerStatistics.getCount() > 0) {
+                averages.put(playerId, playerStatistics.getAverage());
+            }
+        });
+        return Map.copyOf(averages);
     }
 
     private void publishAfterCommit(Runnable action) {

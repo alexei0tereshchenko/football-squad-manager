@@ -11,6 +11,7 @@ import org.springframework.modulith.test.ApplicationModuleTest;
 import org.springframework.modulith.test.Scenario;
 
 import java.time.LocalDateTime;
+import java.util.List;
 import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.*;
@@ -258,5 +259,50 @@ class RatingServiceTest {
         assertThat(outfieldAverage).contains(7.0);
         assertThat(goalkeepingAverage).contains(3.0);
         assertThat(outfieldAverage).isNotEqualTo(goalkeepingAverage);
+    }
+
+    @Test
+    void shouldReturnEmptyBulkAveragesForEmptyPlayerIds() {
+        assertThat(ratingService.averageOutfieldByPlayers(List.of())).isEmpty();
+        assertThat(ratingService.averageGoalkeepingByPlayers(List.of())).isEmpty();
+    }
+
+    @Test
+    void shouldComputeBulkAveragesAndExcludePlayersWithoutRatings() {
+        var match1 = createMatch();
+        var match2 = createMatch();
+        var outfieldPlayer = UUID.randomUUID();
+        var goalkeepingPlayer = UUID.randomUUID();
+        var bothPlayer = UUID.randomUUID();
+        var unratedPlayer = UUID.randomUUID();
+        var raterId = UUID.randomUUID();
+
+        ratingService.submit(new CreateRatingCommand(
+                match1, outfieldPlayer, raterId, 8, 7, 6, null, null));
+        ratingService.submit(new CreateRatingCommand(
+                match2, outfieldPlayer, raterId, 10, 10, 10, null, null));
+        ratingService.submit(new CreateRatingCommand(
+                match1, goalkeepingPlayer, raterId, null, null, null, 9, null));
+        ratingService.submit(new CreateRatingCommand(
+                match2, goalkeepingPlayer, raterId, null, null, null, 5, null));
+        ratingService.submit(new CreateRatingCommand(
+                match1, bothPlayer, raterId, 4, 5, 6, null, null));
+        ratingService.submit(new CreateRatingCommand(
+                match2, bothPlayer, raterId, null, null, null, 8, null));
+
+        var playerIds = List.of(outfieldPlayer, goalkeepingPlayer, bothPlayer, unratedPlayer);
+
+        assertThat(ratingService.averageOutfieldByPlayers(playerIds))
+                .containsOnlyKeys(outfieldPlayer, bothPlayer)
+                .containsEntry(outfieldPlayer, 8.5)
+                .containsEntry(bothPlayer, 5.0)
+                .doesNotContainKey(goalkeepingPlayer)
+                .doesNotContainKey(unratedPlayer);
+        assertThat(ratingService.averageGoalkeepingByPlayers(playerIds))
+                .containsOnlyKeys(goalkeepingPlayer, bothPlayer)
+                .containsEntry(goalkeepingPlayer, 7.0)
+                .containsEntry(bothPlayer, 8.0)
+                .doesNotContainKey(outfieldPlayer)
+                .doesNotContainKey(unratedPlayer);
     }
 }

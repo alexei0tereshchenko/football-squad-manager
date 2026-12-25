@@ -12,6 +12,7 @@ import org.springframework.dao.DataIntegrityViolationException;
 
 import java.time.LocalDateTime;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
 
@@ -38,8 +39,7 @@ class SquadServicePersistenceTest {
         squadService = new SquadService(repository, matchService, ratingService, publisher);
     }
 
-    @Test
-    void shouldTranslateNonUniqueIntegrityViolationToSquadPersistenceException() {
+    private UUID stubScheduledMatch() {
         var matchId = UUID.randomUUID();
         var match = new Match(
                 matchId,
@@ -51,8 +51,14 @@ class SquadServicePersistenceTest {
         );
         when(matchService.findById(matchId)).thenReturn(Optional.of(match));
         when(repository.existsByMatchId(matchId)).thenReturn(false);
-        when(ratingService.averageOutfieldForPlayer(any())).thenReturn(Optional.empty());
-        when(ratingService.averageGoalkeepingForPlayer(any())).thenReturn(Optional.empty());
+        when(ratingService.averageOutfieldByPlayers(any())).thenReturn(Map.of());
+        when(ratingService.averageGoalkeepingByPlayers(any())).thenReturn(Map.of());
+        return matchId;
+    }
+
+    @Test
+    void shouldTranslateNonUniqueIntegrityViolationToSquadPersistenceException() {
+        var matchId = stubScheduledMatch();
         when(repository.saveAndFlush(any())).thenThrow(new DataIntegrityViolationException(
                 "could not execute statement",
                 new RuntimeException("ERROR: null value in column \"player_id\" violates not-null constraint")));
@@ -63,6 +69,23 @@ class SquadServicePersistenceTest {
                 .isInstanceOf(SquadPersistenceException.class)
                 .hasMessage("Failed to persist squad for match: " + matchId)
                 .hasCauseInstanceOf(DataIntegrityViolationException.class);
+        verifyNoInteractions(publisher);
+    }
+
+    @Test
+    void shouldTranslateUniqueMatchIntegrityViolationToSquadAlreadyExistsException() {
+        var matchId = stubScheduledMatch();
+        when(repository.saveAndFlush(any())).thenThrow(new DataIntegrityViolationException(
+                "could not execute statement",
+                new RuntimeException("ERROR: duplicate key value violates unique constraint \"uq_squads_match_id\"")));
+
+        var command = new CreateSquadCommand(matchId, List.of(UUID.randomUUID(), UUID.randomUUID()));
+
+        assertThatThrownBy(() -> squadService.create(command))
+                .isInstanceOf(SquadAlreadyExistsException.class)
+                .isNotInstanceOf(DataIntegrityViolationException.class)
+                .hasMessage("Squad already exists for match: " + matchId)
+                .hasNoCause();
         verifyNoInteractions(publisher);
     }
 }

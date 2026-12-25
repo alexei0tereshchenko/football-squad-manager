@@ -124,6 +124,7 @@ Squad rules:
   assign each player to the team with the smaller rating sum (subject to the maximum team size).
   When sums tie, prefer the team with fewer players, then team A.
 - Player ratings come from outfield averages, else goalkeeping averages, else a default of 5.0.
+- The database enforces unique (squad_id, position) per team table. Cross-team duplicate players are validated in the domain (Squad compact constructor) only; there is no DB-level cross-table exclusion. At this scale the domain check is sufficient.
 - `squad` depends on the public `match` and `rating` APIs; it does not reference their `internal`
   packages.
 - squad does not validate that each playerId exists in the player module; guests without a profile are allowed by design.

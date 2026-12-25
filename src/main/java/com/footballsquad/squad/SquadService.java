@@ -66,10 +66,12 @@ public class SquadService {
             );
         }
 
+        var outfieldAverages = ratingService.averageOutfieldByPlayers(command.playerIds());
+        var goalkeepingAverages = ratingService.averageGoalkeepingByPlayers(command.playerIds());
         var ratings = new HashMap<UUID, Double>();
         for (var playerId : command.playerIds()) {
-            var rating = ratingService.averageOutfieldForPlayer(playerId)
-                    .or(() -> ratingService.averageGoalkeepingForPlayer(playerId))
+            var rating = Optional.ofNullable(outfieldAverages.get(playerId))
+                    .or(() -> Optional.ofNullable(goalkeepingAverages.get(playerId)))
                     .orElse(DEFAULT_RATING);
             ratings.put(playerId, rating);
         }
