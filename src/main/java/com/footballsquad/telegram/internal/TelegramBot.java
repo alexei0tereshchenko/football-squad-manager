@@ -1,5 +1,6 @@
 package com.footballsquad.telegram.internal;
 
+import jakarta.annotation.PostConstruct;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -22,7 +23,7 @@ import java.util.Locale;
 import java.util.Objects;
 
 @Component
-@ConditionalOnProperty(name = "telegram.bot.enabled", havingValue = "true", matchIfMissing = true)
+@ConditionalOnProperty(name = "telegram.bot.enabled", havingValue = "true", matchIfMissing = false)
 public class TelegramBot implements SpringLongPollingBot, LongPollingUpdateConsumer {
 
     private static final Logger log = LoggerFactory.getLogger(TelegramBot.class);
@@ -59,6 +60,16 @@ public class TelegramBot implements SpringLongPollingBot, LongPollingUpdateConsu
         return source;
     }
 
+    @PostConstruct
+    void validateCredentials() {
+        if (botToken == null || botToken.isBlank() || botUsername == null || botUsername.isBlank()) {
+            throw new IllegalStateException(
+                    "Telegram bot is enabled but telegram.bot.token or telegram.bot.username is empty. "
+                            + "Set TELEGRAM_BOT_KEY and TELEGRAM_BOT_USERNAME env vars or disable the bot with "
+                            + "TELEGRAM_BOT_ENABLED=false.");
+        }
+    }
+
     public String getBotUsername() {
         return botUsername;
     }
@@ -84,7 +95,7 @@ public class TelegramBot implements SpringLongPollingBot, LongPollingUpdateConsu
     public void onUpdateReceived(Update update) {
         try {
             handleUpdate(update);
-        } catch (RuntimeException ex) {
+        } catch (Exception ex) {
             log.error("Failed to process Telegram update", ex);
             sendInternalErrorReply(update);
         }
