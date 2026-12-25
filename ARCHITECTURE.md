@@ -140,7 +140,7 @@ Telegram adapter:
   `CreateMatchCommand`, `Match`, `MatchStatus`) and later on other public domain module APIs; it
   must never reference any module's `internal` package.
 - Long polling and the `/start` and `/create_match` commands are implemented. Bot startup is
-  controlled by `telegram.bot.enabled`.
+  controlled by `telegram.bot.enabled` (default false; opt-in).
 - Telegram texts are localized via Spring MessageSource. Russian is the base locale; additional locales can be added by adding telegram/messages_<locale>.properties.
 - Commands received in group chats may include an @botname suffix; the handler strips it before parsing.
 - TelegramCommandHandler.handle receives chatId for audit logging. Notification routing to specific chats based on chatId (for MatchCreatedEvent, MatchCancelledEvent, SquadCreatedEvent, etc.) is not yet implemented; this is the planned use of chatId.
@@ -198,7 +198,9 @@ GHCR on pushes to main.
 CD: .github/workflows/deploy.yml runs after successful CI on main via workflow_run on a
 self-hosted Windows runner. It pulls the GHCR image and runs docker-compose.deploy.yml
 (PostgreSQL with a persistent volume, application on port 8080). The deployment compose file
-does not publish the PostgreSQL port to the host.
+does not publish the PostgreSQL port to the host. The deploy compose file passes through
+TELEGRAM_BOT_* variables with TELEGRAM_BOT_ENABLED=false default, so the deployed app starts
+even without Telegram configuration.
 
 External access: the local deployment is exposed through Tailscale Funnel over HTTPS.
 

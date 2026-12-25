@@ -40,7 +40,7 @@
 - Testcontainers config is imported per test class with `@Import(TestcontainersConfiguration.class)`; reuse the public `TestcontainersConfiguration` instead of starting new containers. `DatabaseCleanupExtension` truncates all public base tables except `flyway_schema_history` between tests (players, matches, ratings, squads, and their join tables included) via JUnit extension auto-detection.
 - Telegram usernames are unique (`V1__create_player_table.sql`, multiple `NULL`s allowed); duplicates are rejected by `PlayerService` and translated from unique-constraint race failures to `DuplicateTelegramUsernameException`.
 - `PlayerCreatedEvent` is published only after commit; `PlayerService.create` is transactional.
-- Telegram bot startup is controlled by the `telegram.bot.enabled` property (default true); the bot token and username come from `telegram.bot.token` / `telegram.bot.username` (env `TELEGRAM_BOT_KEY`, `TELEGRAM_BOT_USERNAME`).
+- Telegram bot startup is controlled by the `telegram.bot.enabled` property (default false). The bot is opt-in; integration tests run with the bot disabled. The bot token and username come from `telegram.bot.token` / `telegram.bot.username` (env `TELEGRAM_BOT_KEY`, `TELEGRAM_BOT_USERNAME`).
 - Telegram bot texts live in src/main/resources/telegram/messages.properties (Russian base) and are resolved via a module-scoped telegramMessageSource bean.
 
 ## Naming and packaging quirks

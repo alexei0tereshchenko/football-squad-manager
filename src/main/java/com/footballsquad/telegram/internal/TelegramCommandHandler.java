@@ -1,4 +1,4 @@
-package com.footballsquad.telegram;
+package com.footballsquad.telegram.internal;
 
 import com.footballsquad.match.CreateMatchCommand;
 import com.footballsquad.match.MatchService;
@@ -66,8 +66,13 @@ public class TelegramCommandHandler {
             return msg("create_match.usage") + " (usage)";
         }
 
-        var match = matchService.create(command.get());
-        return msg("create_match.success", match.id());
+        try {
+            var match = matchService.create(command.get());
+            return msg("create_match.success", match.id());
+        } catch (IllegalArgumentException ex) {
+            log.warn("Invalid create_match command input: {}", ex.getMessage());
+            return msg("create_match.invalid_input", ex.getMessage());
+        }
     }
 
     private static Optional<CreateMatchCommand> parseCreateMatchCommand(String arguments) {

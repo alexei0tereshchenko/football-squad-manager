@@ -1,9 +1,13 @@
-package com.footballsquad.telegram;
+package com.footballsquad.telegram.internal;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
+import org.springframework.context.MessageSource;
+import org.springframework.context.support.ReloadableResourceBundleMessageSource;
 import org.springframework.stereotype.Component;
 import org.telegram.telegrambots.client.okhttp.OkHttpTelegramClient;
 import org.telegram.telegrambots.longpolling.interfaces.LongPollingUpdateConsumer;
@@ -14,6 +18,7 @@ import org.telegram.telegrambots.meta.exceptions.TelegramApiException;
 import org.telegram.telegrambots.meta.generics.TelegramClient;
 
 import java.util.List;
+import java.util.Locale;
 import java.util.Objects;
 
 @Component
@@ -23,6 +28,8 @@ public class TelegramBot implements SpringLongPollingBot, LongPollingUpdateConsu
     private static final Logger log = LoggerFactory.getLogger(TelegramBot.class);
 
     private final TelegramCommandHandler commandHandler;
+    private final MessageSource messages;
+    private final Locale locale = Locale.forLanguageTag("ru");
 
     @Value("${telegram.bot.token}")
     private String botToken;
@@ -33,7 +40,23 @@ public class TelegramBot implements SpringLongPollingBot, LongPollingUpdateConsu
     private volatile TelegramClient telegramClient;
 
     public TelegramBot(TelegramCommandHandler commandHandler) {
+        this(commandHandler, defaultMessageSource());
+    }
+
+    @Autowired
+    public TelegramBot(
+            TelegramCommandHandler commandHandler,
+            @Qualifier("telegramMessageSource") MessageSource messages) {
         this.commandHandler = Objects.requireNonNull(commandHandler, "commandHandler must not be null");
+        this.messages = Objects.requireNonNull(messages, "messages must not be null");
+    }
+
+    private static MessageSource defaultMessageSource() {
+        var source = new ReloadableResourceBundleMessageSource();
+        source.setBasename("classpath:telegram/messages");
+        source.setDefaultEncoding("UTF-8");
+        source.setFallbackToSystemLocale(false);
+        return source;
     }
 
     public String getBotUsername() {
@@ -59,6 +82,15 @@ public class TelegramBot implements SpringLongPollingBot, LongPollingUpdateConsu
     }
 
     public void onUpdateReceived(Update update) {
+        try {
+            handleUpdate(update);
+        } catch (RuntimeException ex) {
+            log.error("Failed to process Telegram update", ex);
+            sendInternalErrorReply(update);
+        }
+    }
+
+    private void handleUpdate(Update update) {
         if (update == null || !update.hasMessage() || update.getMessage() == null) {
             return;
         }
@@ -71,14 +103,33 @@ public class TelegramBot implements SpringLongPollingBot, LongPollingUpdateConsu
         var chatId = message.getChatId();
         commandHandler.handle(text, chatId).ifPresent(reply -> {
             try {
-                execute(new SendMessage(chatId.toString(), reply));
+                sendMessage(chatId, reply);
             } catch (Exception exception) {
                 log.error("Failed to send Telegram reply to chat {}", chatId, exception);
             }
         });
     }
 
-    private void execute(SendMessage message) throws TelegramApiException {
+    private void sendInternalErrorReply(Update update) {
+        try {
+            if (update == null || !update.hasMessage() || update.getMessage() == null) {
+                return;
+            }
+            var message = update.getMessage();
+            if (!message.hasText() || message.getChatId() == null) {
+                return;
+            }
+            sendMessage(message.getChatId(), messages.getMessage("telegram.internal_error", null, locale));
+        } catch (Exception exception) {
+            log.error("Failed to send Telegram internal error reply", exception);
+        }
+    }
+
+    protected void sendMessage(long chatId, String text) throws TelegramApiException {
+        execute(new SendMessage(String.valueOf(chatId), text));
+    }
+
+    protected void execute(SendMessage message) throws TelegramApiException {
         getTelegramClient().execute(message);
     }
 

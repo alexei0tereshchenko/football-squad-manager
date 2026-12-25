@@ -132,6 +132,16 @@ POSTGRES_USER=myuser
 POSTGRES_PASSWORD=your-password
 ```
 
+The Telegram bot is opt-in. To enable it locally, add to `.env`:
+
+```env
+TELEGRAM_BOT_ENABLED=true
+TELEGRAM_BOT_KEY=<token from BotFather>
+TELEGRAM_BOT_USERNAME=<bot username without @>
+```
+
+Without `TELEGRAM_BOT_ENABLED=true`, the app runs without the bot.
+
 Common commands:
 
 ```powershell

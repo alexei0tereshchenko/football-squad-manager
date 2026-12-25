@@ -4,6 +4,7 @@ import com.footballsquad.match.CreateMatchCommand;
 import com.footballsquad.match.Match;
 import com.footballsquad.match.MatchService;
 import com.footballsquad.match.MatchStatus;
+import com.footballsquad.telegram.internal.TelegramCommandHandler;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.Mock;
@@ -80,6 +81,17 @@ class TelegramCommandHandlerTest {
         assertThat(reply).isPresent();
         assertThat(reply.get()).containsIgnoringCase("usage");
         verifyNoInteractions(matchService);
+    }
+
+    @Test
+    void shouldReplyWhenMatchServiceRejectsValidation() {
+        when(matchService.create(any(CreateMatchCommand.class)))
+                .thenThrow(new IllegalArgumentException("max players must be positive"));
+
+        var reply = handler().handle("/create_match 2026-12-31T20:00 \"Pitch 1\" 10", 123L);
+
+        assertThat(reply).isPresent();
+        assertThat(reply.get()).contains("Не удалось создать матч");
     }
 
     @Test
