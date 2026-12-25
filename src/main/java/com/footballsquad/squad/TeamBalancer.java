@@ -69,9 +69,15 @@ public final class TeamBalancer {
             }
         }
 
-        return new BalanceResult(List.copyOf(teamA), List.copyOf(teamB));
+        return new BalanceResult(teamA, teamB);
     }
 
     public record BalanceResult(List<UUID> teamA, List<UUID> teamB) {
+        public BalanceResult {
+            Objects.requireNonNull(teamA, "teamA must not be null");
+            Objects.requireNonNull(teamB, "teamB must not be null");
+            teamA = List.copyOf(teamA);
+            teamB = List.copyOf(teamB);
+        }
     }
 }

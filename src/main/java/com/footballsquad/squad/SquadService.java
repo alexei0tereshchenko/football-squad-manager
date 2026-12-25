@@ -88,7 +88,10 @@ public class SquadService {
             if (isMatchUniqueViolation(exception)) {
                 throw new SquadAlreadyExistsException(command.matchId());
             }
-            throw exception;
+            throw new SquadPersistenceException(
+                    "Failed to persist squad for match: " + command.matchId(),
+                    exception
+            );
         }
 
         publishAfterCommit(() -> publisher.publishEvent(new SquadCreatedEvent(

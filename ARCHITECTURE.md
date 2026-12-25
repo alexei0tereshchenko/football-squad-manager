@@ -65,6 +65,7 @@ com.footballsquad
 │   ├── SquadAlreadyExistsException.java
 │   ├── CannotCreateSquadForCancelledMatchException.java
 │   ├── SquadExceedsMatchCapacityException.java
+│   ├── SquadPersistenceException.java
 │   └── internal/
 │       ├── SquadEntity.java
 │       └── SquadRepository.java
@@ -126,6 +127,7 @@ Squad rules:
 - `squad` depends on the public `match` and `rating` APIs; it does not reference their `internal`
   packages.
 - squad does not validate that each playerId exists in the player module; guests without a profile are allowed by design.
+- unexpected persistence integrity failures are translated to `SquadPersistenceException`, never leaked as raw `DataIntegrityViolationException`.
 - Rebalancing a persisted squad is deferred.
 
 ## Persistence
