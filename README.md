@@ -55,8 +55,9 @@ It is also an engineering playground for patterns that matter at scale: **idempo
 - **Balanced squad assignment** — one squad per match, splitting players into teams whose sizes
   differ by at most one, based on outfield average ratings, else goalkeeping average ratings, else
   a default rating of 5.0.
-- **Telegram bot commands (partial)** — long polling bot with `/start` and `/create_match` to
-  create matches from Telegram.
+- **Telegram bot commands (partial)** - long polling bot with `/start` and `/create_match`. Running
+  `/create_match` without arguments starts an interactive wizard with inline date/time buttons and text
+  prompts for location and max players; `/create_match` with arguments uses the one-shot command parser.
 
 ### Planned
 

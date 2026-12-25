@@ -3,10 +3,12 @@ package com.footballsquad.telegram;
 import com.footballsquad.telegram.internal.TelegramAuthorization;
 import com.footballsquad.telegram.internal.TelegramBot;
 import com.footballsquad.telegram.internal.TelegramCommandHandler;
+import com.footballsquad.telegram.internal.TelegramWizard;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.telegram.telegrambots.meta.api.methods.AnswerCallbackQuery;
 import org.telegram.telegrambots.meta.api.methods.send.SendMessage;
 import org.telegram.telegrambots.meta.api.objects.CallbackQuery;
 import org.telegram.telegrambots.meta.api.objects.Update;
@@ -34,10 +36,13 @@ class TelegramBotTest {
     @Mock
     TelegramCommandHandler commandHandler;
 
+    @Mock
+    TelegramWizard wizard;
+
     @Test
     void onUpdateReceivedDoesNotThrowWhenCommandHandlerThrows() {
         when(commandHandler.handle("/start", 123L)).thenThrow(new RuntimeException("handler failed"));
-        var bot = new CapturingTelegramBot(commandHandler);
+        var bot = new CapturingTelegramBot(commandHandler, wizard);
 
         assertThatCode(() -> bot.onUpdateReceived(textUpdate("/start", 123L)))
                 .doesNotThrowAnyException();
@@ -50,7 +55,7 @@ class TelegramBotTest {
     @Test
     void onUpdateReceivedDoesNotThrowWhenSendingFails() {
         when(commandHandler.handle("/start", 123L)).thenReturn(Optional.of("welcome"));
-        var bot = new CapturingTelegramBot(commandHandler);
+        var bot = new CapturingTelegramBot(commandHandler, wizard);
         bot.failExecute(true);
 
         assertThatCode(() -> bot.onUpdateReceived(textUpdate("/start", 123L)))
@@ -60,13 +65,53 @@ class TelegramBotTest {
 
     @Test
     void onUpdateReceivedIgnoresNonTextUpdates() {
-        var bot = new CapturingTelegramBot(commandHandler);
+        var bot = new CapturingTelegramBot(commandHandler, wizard);
 
-        bot.onUpdateReceived(callbackUpdate());
         bot.onUpdateReceived(messageWithoutTextUpdate());
 
         assertThat(bot.sentMessages()).isEmpty();
+        verifyNoInteractions(commandHandler, wizard);
+    }
+
+    @Test
+    void onUpdateReceivedHandlesCallbackQueryThroughWizard() {
+        var bot = new CapturingTelegramBot(commandHandler, wizard);
+
+        bot.onUpdateReceived(callbackUpdate("cb-1", "wizard:date:2026-12-25", 123L, 42L));
+
+        verify(wizard).handleCallback(42L, 123L, "wizard:date:2026-12-25", bot);
+        assertThat(bot.answeredCallbackIds()).containsExactly("cb-1");
         verifyNoInteractions(commandHandler);
+    }
+
+    @Test
+    void onUpdateReceivedStartsWizardForCreateMatchWithoutArguments() {
+        var bot = new CapturingTelegramBot(commandHandler, wizard);
+
+        bot.onUpdateReceived(textUpdate("/create_match", 123L, 42L));
+
+        verify(wizard).start(42L, 123L, bot);
+        verifyNoInteractions(commandHandler);
+    }
+
+    @Test
+    void onUpdateReceivedDelegatesNonCommandTextToWizard() {
+        var bot = new CapturingTelegramBot(commandHandler, wizard);
+
+        bot.onUpdateReceived(textUpdate("Поле 1", 123L, 42L));
+
+        verify(wizard).handleText(42L, 123L, "Поле 1", bot);
+        verifyNoInteractions(commandHandler);
+    }
+
+    @Test
+    void onUpdateReceivedIgnoresUnauthorizedCallbackQuery() {
+        var bot = new CapturingTelegramBot(commandHandler, new TelegramAuthorization("123", ""), wizard);
+
+        bot.onUpdateReceived(callbackUpdate("cb-1", "wizard:date:2026-12-25", 999L, 42L));
+
+        verifyNoInteractions(wizard, commandHandler);
+        assertThat(bot.answeredCallbackIds()).isEmpty();
     }
 
     @Test
@@ -74,7 +119,7 @@ class TelegramBotTest {
         var welcome = TestTelegramMessages.newMessageSource()
                 .getMessage("start.welcome", null, Locale.forLanguageTag("ru"));
         when(commandHandler.handle("/start", 123L)).thenReturn(Optional.of(welcome));
-        var bot = new CapturingTelegramBot(commandHandler);
+        var bot = new CapturingTelegramBot(commandHandler, wizard);
 
         bot.onUpdateReceived(textUpdate("/start", 123L));
 
@@ -88,7 +133,7 @@ class TelegramBotTest {
     void consumeIsolatesPerUpdateFailures() {
         when(commandHandler.handle("/first", 123L)).thenThrow(new RuntimeException("handler failed"));
         when(commandHandler.handle("/second", 123L)).thenReturn(Optional.of("second reply"));
-        var bot = new CapturingTelegramBot(commandHandler);
+        var bot = new CapturingTelegramBot(commandHandler, wizard);
 
         bot.consume(List.of(textUpdate("/first", 123L), textUpdate("/second", 123L)));
 
@@ -98,7 +143,7 @@ class TelegramBotTest {
 
     @Test
     void onUpdateReceivedIgnoresUnauthorizedChatWithoutReplying() {
-        var bot = new CapturingTelegramBot(commandHandler, new TelegramAuthorization("123", ""));
+        var bot = new CapturingTelegramBot(commandHandler, new TelegramAuthorization("123", ""), wizard);
 
         bot.onUpdateReceived(textUpdate("/start", 999L));
 
@@ -109,7 +154,7 @@ class TelegramBotTest {
     @Test
     void onUpdateReceivedDoesNotReplyWhenUnauthorizedHandlerWouldThrow() {
         lenient().when(commandHandler.handle("/start", 999L)).thenThrow(new RuntimeException("handler failed"));
-        var bot = new CapturingTelegramBot(commandHandler, new TelegramAuthorization("123", ""));
+        var bot = new CapturingTelegramBot(commandHandler, new TelegramAuthorization("123", ""), wizard);
 
         assertThatCode(() -> bot.onUpdateReceived(textUpdate("/start", 999L)))
                 .doesNotThrowAnyException();
@@ -121,7 +166,7 @@ class TelegramBotTest {
     @Test
     void onUpdateReceivedProcessesAllowedChat() {
         when(commandHandler.handle("/start", 123L)).thenReturn(Optional.of("reply"));
-        var bot = new CapturingTelegramBot(commandHandler, new TelegramAuthorization("123", ""));
+        var bot = new CapturingTelegramBot(commandHandler, new TelegramAuthorization("123", ""), wizard);
 
         bot.onUpdateReceived(textUpdate("/start", 123L));
 
@@ -132,7 +177,7 @@ class TelegramBotTest {
     @Test
     void onUpdateReceivedProcessesAllowedUser() {
         when(commandHandler.handle("/start", 999L)).thenReturn(Optional.of("reply"));
-        var bot = new CapturingTelegramBot(commandHandler, new TelegramAuthorization("", "42"));
+        var bot = new CapturingTelegramBot(commandHandler, new TelegramAuthorization("", "42"), wizard);
 
         bot.onUpdateReceived(textUpdate("/start", 999L, 42L));
 
@@ -143,7 +188,7 @@ class TelegramBotTest {
     @Test
     void shouldRejectBlankTokenWhenEnabled() {
         assertThatThrownBy(() -> new TelegramBot(
-                commandHandler, allowAll(), TestTelegramMessages.newMessageSource(), "", "test_bot"))
+                commandHandler, allowAll(), wizard, TestTelegramMessages.newMessageSource(), "", "test_bot"))
                 .isInstanceOf(IllegalStateException.class)
                 .hasMessageContaining("token")
                 .hasMessageContaining("username");
@@ -152,7 +197,7 @@ class TelegramBotTest {
     @Test
     void shouldRejectBlankUsernameWhenEnabled() {
         assertThatThrownBy(() -> new TelegramBot(
-                commandHandler, allowAll(), TestTelegramMessages.newMessageSource(), "test-token", ""))
+                commandHandler, allowAll(), wizard, TestTelegramMessages.newMessageSource(), "test-token", ""))
                 .isInstanceOf(IllegalStateException.class)
                 .hasMessageContaining("token")
                 .hasMessageContaining("username");
@@ -161,7 +206,7 @@ class TelegramBotTest {
     @Test
     void shouldRejectBlankTokenAndUsernameWhenEnabled() {
         assertThatThrownBy(() -> new TelegramBot(
-                commandHandler, allowAll(), TestTelegramMessages.newMessageSource(), "", ""))
+                commandHandler, allowAll(), wizard, TestTelegramMessages.newMessageSource(), "", ""))
                 .isInstanceOf(IllegalStateException.class)
                 .hasMessageContaining("token")
                 .hasMessageContaining("username");
@@ -189,10 +234,19 @@ class TelegramBotTest {
         return update;
     }
 
-    private static Update callbackUpdate() {
+    private static Update callbackUpdate(String callbackQueryId, String data, long chatId, long userId) {
+        var callbackQuery = new CallbackQuery();
+        callbackQuery.setId(callbackQueryId);
+        callbackQuery.setFrom(User.builder().id(userId).isBot(false).firstName("Test").build());
+        callbackQuery.setMessage(Message.builder()
+                .messageId(1)
+                .chat(Chat.builder().id(chatId).type("private").build())
+                .text("wizard")
+                .build());
+        callbackQuery.setData(data);
         var update = new Update();
         update.setUpdateId(1);
-        update.setCallbackQuery(new CallbackQuery());
+        update.setCallbackQuery(callbackQuery);
         return update;
     }
 
@@ -210,14 +264,19 @@ class TelegramBotTest {
     private static final class CapturingTelegramBot extends TelegramBot {
 
         private final List<SendMessage> sentMessages = new ArrayList<>();
+        private final List<String> answeredCallbackIds = new ArrayList<>();
         private boolean failExecute;
 
-        private CapturingTelegramBot(TelegramCommandHandler commandHandler) {
-            this(commandHandler, allowAll());
+        private CapturingTelegramBot(TelegramCommandHandler commandHandler, TelegramWizard wizard) {
+            this(commandHandler, allowAll(), wizard);
         }
 
-        private CapturingTelegramBot(TelegramCommandHandler commandHandler, TelegramAuthorization authorization) {
-            super(commandHandler, authorization, TestTelegramMessages.newMessageSource(), "test-token", "test_bot");
+        private CapturingTelegramBot(
+                TelegramCommandHandler commandHandler,
+                TelegramAuthorization authorization,
+                TelegramWizard wizard) {
+            super(commandHandler, authorization, wizard,
+                    TestTelegramMessages.newMessageSource(), "test-token", "test_bot");
         }
 
         private void failExecute(boolean failExecute) {
@@ -228,12 +287,26 @@ class TelegramBotTest {
             return sentMessages;
         }
 
+        private List<String> answeredCallbackIds() {
+            return answeredCallbackIds;
+        }
+
         @Override
-        protected void execute(SendMessage message) {
+        protected Message execute(SendMessage message) {
             if (failExecute) {
                 throw new RuntimeException("send failed");
             }
             sentMessages.add(message);
+            return Message.builder()
+                    .messageId(sentMessages.size())
+                    .chat(Chat.builder().id(Long.parseLong(message.getChatId())).type("private").build())
+                    .text(message.getText())
+                    .build();
+        }
+
+        @Override
+        protected void execute(AnswerCallbackQuery message) {
+            answeredCallbackIds.add(message.getCallbackQueryId());
         }
     }
 }
