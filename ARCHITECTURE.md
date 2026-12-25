@@ -18,7 +18,7 @@ never reference `<module>.internal` directly.
 | `rating`   | Implemented        | Post-match player ratings: manual outfield or goalkeeping scores. Publishes `RatingSubmittedEvent` and `RatingUpdatedEvent`. `RatingEngine` SPI deferred.                         |
 | `match`    | Implemented        | Match lifecycle: creation and cancellation. Publishes `MatchCreatedEvent` and `MatchCancelledEvent`. Scheduling and booking polls are external triggers, not part of this module. |
 | `squad`    | Implemented        | Team balancing and squad persistence: one squad per match, balanced by ratings. Publishes `SquadCreatedEvent`.                                                                    |
-| `telegram` | Planned            | Telegram adapter: webhook / polling, commands, polls.                                                                                                                             |
+| `telegram` | Partially implemented | Inbound long polling adapter: `/start` and `/create_match`. Depends on the public `match` API and later other domain modules.                                                      |
 | `storage`  | Planned            | `VideoStorage` abstraction (S3-compatible or local).                                                                                                                              |
 | `sharding` | Planned / deferred | `ShardRouter` and virtual shard mapping. Not needed for the current single-node setup.                                                                                            |
 | `shared`   | Planned            | Cross-cutting concerns: events, idempotency, configuration.                                                                                                                       |
@@ -69,7 +69,10 @@ com.footballsquad
 │   └── internal/
 │       ├── SquadEntity.java
 │       └── SquadRepository.java
-├── telegram/                # Planned
+├── telegram/                # Partially implemented
+│   ├── TelegramCommandHandler.java
+│   ├── TelegramMessagesConfiguration.java
+│   └── TelegramBot.java
 ├── storage/                 # Planned
 ├── sharding/                # Planned / deferred
 └── shared/                  # Planned
@@ -130,6 +133,17 @@ Squad rules:
 - squad does not validate that each playerId exists in the player module; guests without a profile are allowed by design.
 - unexpected persistence integrity failures are translated to `SquadPersistenceException`, never leaked as raw `DataIntegrityViolationException`.
 - Rebalancing a persisted squad is deferred.
+
+Telegram adapter:
+
+- `telegram` is an inbound adapter. It depends on the public `match` API (`MatchService`,
+  `CreateMatchCommand`, `Match`, `MatchStatus`) and later on other public domain module APIs; it
+  must never reference any module's `internal` package.
+- Long polling and the `/start` and `/create_match` commands are implemented. Bot startup is
+  controlled by `telegram.bot.enabled`.
+- Telegram texts are localized via Spring MessageSource. Russian is the base locale; additional locales can be added by adding telegram/messages_<locale>.properties.
+- Commands received in group chats may include an @botname suffix; the handler strips it before parsing.
+- TelegramCommandHandler.handle receives chatId for audit logging. Notification routing to specific chats based on chatId (for MatchCreatedEvent, MatchCancelledEvent, SquadCreatedEvent, etc.) is not yet implemented; this is the planned use of chatId.
 
 ## Persistence
 
