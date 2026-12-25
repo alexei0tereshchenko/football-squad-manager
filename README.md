@@ -31,11 +31,13 @@ It is also an engineering playground for patterns that matter at scale: **idempo
 - `squad` module is implemented: one squad per match with balanced team assignment based on ratings
   (outfield average, else goalkeeping average, else default 5.0), `SquadCreatedEvent`, Flyway-managed
   schema.
+- `telegram` module is partially implemented: long polling bot with `/start` and `/create_match`
+  commands.
 - CI builds and tests the project and publishes a Docker image to GHCR.
 - CD deploys the image to a local Windows machine through a self-hosted GitHub Actions runner using
   Docker Compose.
 - The local deployment is exposed to the internet through Tailscale Funnel.
-- Other modules (`telegram`, `storage`, `sharding`, `shared`) are planned and not yet implemented.
+- Other modules (`storage`, `sharding`, `shared`) are planned and not yet implemented.
 - Sharding, automated backups, S3 storage, and k3d are intentionally deferred.
 
 ---
@@ -53,10 +55,12 @@ It is also an engineering playground for patterns that matter at scale: **idempo
 - **Balanced squad assignment** — one squad per match, splitting players into teams whose sizes
   differ by at most one, based on outfield average ratings, else goalkeeping average ratings, else
   a default rating of 5.0.
+- **Telegram bot commands (partial)** — long polling bot with `/start` and `/create_match` to
+  create matches from Telegram.
 
 ### Planned
 
-- **Telegram-native booking** — create a match, publish a poll, collect votes.
+- **Telegram booking polls** — publish a poll and collect votes on top of the initial bot commands.
 - **AI/video-assisted rating** — pluggable rating engines on top of manual ratings later.
 - **Data portability** — database dumps and S3-compatible video storage are first-class concerns, so
   the app can move between machines without data loss.
@@ -112,7 +116,7 @@ com.footballsquad
 ├── rating/     # Implemented
 ├── match/      # Implemented
 ├── squad/      # Implemented
-├── telegram/   # Planned
+├── telegram/   # Partially implemented
 ├── storage/    # Planned
 ├── sharding/   # Planned / deferred
 └── shared/     # Planned
@@ -127,6 +131,18 @@ POSTGRES_DB=mydatabase
 POSTGRES_USER=myuser
 POSTGRES_PASSWORD=your-password
 ```
+
+The Telegram bot is opt-in. To enable it locally, add to `.env`:
+
+```env
+TELEGRAM_BOT_ENABLED=true
+TELEGRAM_BOT_KEY=<token from BotFather>
+TELEGRAM_BOT_USERNAME=<bot username without @>
+```
+
+Without `TELEGRAM_BOT_ENABLED=true`, the app runs without the bot.
+
+The Telegram bot is fail-closed: when enabled it refuses to start unless `TELEGRAM_BOT_ALLOWED_CHAT_IDS` or `TELEGRAM_BOT_ALLOWED_USER_IDS` is set, or `TELEGRAM_BOT_ALLOW_ALL=true` is explicitly configured. Telegram access is fail-closed: when the bot is enabled, configure at least one whitelist via `TELEGRAM_BOT_ALLOWED_CHAT_IDS` and/or `TELEGRAM_BOT_ALLOWED_USER_IDS` (comma-separated numeric IDs). When both whitelists are set, matching either the chat or the user is sufficient. For open mode (not recommended for group chats), set `TELEGRAM_BOT_ALLOW_ALL=true`; this fallback applies only when both whitelists are empty.
 
 Common commands:
 
