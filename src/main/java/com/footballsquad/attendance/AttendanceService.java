@@ -94,7 +94,9 @@ public class AttendanceService {
                 );
             }
             throw new AttendancePersistenceException(
-                    "Failed to persist attendance data",
+                    "Failed to persist attendance guest for match: " + command.matchId()
+                            + ", inviter: " + command.inviterPlayerId()
+                            + ", name: " + guest.name(),
                     exception
             );
         }

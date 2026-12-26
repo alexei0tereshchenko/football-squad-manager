@@ -225,7 +225,8 @@ Schema is managed by Flyway; migrations live in src/main/resources/db/migration.
 `matches`, `ratings`, `squads`, `squad_team_a_players`, `squad_team_b_players`, `attendances`,
 and `guests` tables are created by Flyway (`V1__create_player_table.sql`,
 `V2__create_matches_table.sql`, `V4__create_ratings_table.sql`, `V5__create_squads_tables.sql`,
-`V6__create_attendance_tables.sql`).
+`V6__create_attendance_tables.sql`, `V7__attendance_constraints.sql`; the latter adds guest
+uniqueness and the `match_id` foreign key with `ON DELETE CASCADE`).
 
 Hibernate ddl-auto must not be used as the schema source of truth.
 

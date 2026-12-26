@@ -429,6 +429,34 @@ class AttendanceServiceTest {
     }
 
     @Test
+    void shouldTranslateAddGuestPersistenceFailureToAttendancePersistenceException() {
+        var attendanceRepository = mock(AttendanceRepository.class);
+        var guestRepository = mock(GuestRepository.class);
+        var matchService = mock(MatchService.class);
+        var publisher = mock(ApplicationEventPublisher.class);
+        var service = new AttendanceService(
+                attendanceRepository, guestRepository, matchService, publisher);
+        var matchId = UUID.randomUUID();
+        var inviterPlayerId = UUID.randomUUID();
+        when(matchService.lockById(matchId)).thenReturn(Optional.of(scheduledMatch(matchId)));
+        var failure = new DataIntegrityViolationException(
+                "could not execute statement",
+                new RuntimeException("ERROR: null value in column \"name\" violates not-null constraint"));
+        when(guestRepository.saveAndFlush(any())).thenThrow(failure);
+
+        assertThatThrownBy(() -> service.addGuest(
+                new AddGuestCommand(matchId, inviterPlayerId, "Alex")))
+                .isInstanceOf(AttendancePersistenceException.class)
+                .isNotInstanceOf(DataIntegrityViolationException.class)
+                .isNotInstanceOf(DuplicateGuestException.class)
+                .hasMessage("Failed to persist attendance guest for match: " + matchId
+                        + ", inviter: " + inviterPlayerId
+                        + ", name: Alex")
+                .hasCause(failure);
+        verifyNoInteractions(publisher);
+    }
+
+    @Test
     void shouldTranslateRemoveGuestPersistenceFailureToAttendancePersistenceException() {
         var attendanceRepository = mock(AttendanceRepository.class);
         var guestRepository = mock(GuestRepository.class);
