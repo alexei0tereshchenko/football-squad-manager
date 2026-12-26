@@ -282,6 +282,145 @@ class TelegramWizardTest {
     }
 
     @Test
+    void shouldNotAllowRetryWhileErrorUiRestoreIsInProgress() throws Exception {
+        stubMessageIds();
+        var today = advanceToConfirmStep();
+        var matchId = UUID.randomUUID();
+        when(matchService.create(any(CreateMatchCommand.class)))
+                .thenThrow(new IllegalArgumentException("failed"))
+                .thenReturn(new Match(
+                        matchId,
+                        LocalDateTime.of(today, TIME),
+                        "Поле 1",
+                        10,
+                        MatchStatus.SCHEDULED,
+                        null));
+        var errorEditEntered = new CountDownLatch(1);
+        var releaseErrorEdit = new CountDownLatch(1);
+        doAnswer(invocation -> {
+            if (msg("wizard.error").equals(invocation.getArgument(2))) {
+                errorEditEntered.countDown();
+                if (!releaseErrorEdit.await(5, TimeUnit.SECONDS)) {
+                    throw new IllegalStateException("timed out waiting to release error UI restore");
+                }
+            }
+            return null;
+        }).when(sender).editMessageText(
+                eq(CHAT_ID), eq(PROMPT_MESSAGE_ID), anyString(), any());
+
+        var executor = Executors.newFixedThreadPool(2);
+        try {
+            var first = executor.submit(
+                    () -> wizard.handleCallback(USER_ID, CHAT_ID, "wizard:confirm", sender));
+            assertThat(errorEditEntered.await(5, TimeUnit.SECONDS)).isTrue();
+
+            var second = executor.submit(
+                    () -> wizard.handleCallback(USER_ID, CHAT_ID, "wizard:confirm", sender));
+            second.get(5, TimeUnit.SECONDS);
+            verify(matchService, times(1)).create(new CreateMatchCommand(
+                    LocalDateTime.of(today, TIME), "Поле 1", 10));
+
+            releaseErrorEdit.countDown();
+            first.get(5, TimeUnit.SECONDS);
+        } finally {
+            releaseErrorEdit.countDown();
+            executor.shutdownNow();
+        }
+
+        verify(sender).editMessageText(
+                eq(CHAT_ID), eq(PROMPT_MESSAGE_ID), eq(msg("wizard.error")),
+                any(InlineKeyboardMarkup.class));
+        assertThat(draftCount()).isEqualTo(1);
+
+        wizard.handleCallback(USER_ID, CHAT_ID, "wizard:confirm", sender);
+
+        verify(matchService, times(2)).create(new CreateMatchCommand(
+                LocalDateTime.of(today, TIME), "Поле 1", 10));
+        verify(sender).editMessageText(
+                eq(CHAT_ID),
+                eq(PROMPT_MESSAGE_ID),
+                eq(msg("create_match.success", matchId)),
+                isNull());
+        assertThat(draftCount()).isZero();
+    }
+
+    @Test
+    void shouldFallBackToSendingSuccessMessageWhenSuccessEditFails() throws Exception {
+        stubMessageIds();
+        var today = advanceToConfirmStep();
+        var matchId = UUID.randomUUID();
+        when(matchService.create(any(CreateMatchCommand.class)))
+                .thenReturn(new Match(
+                        matchId,
+                        LocalDateTime.of(today, TIME),
+                        "Поле 1",
+                        10,
+                        MatchStatus.SCHEDULED,
+                        null));
+        doThrow(new RuntimeException("edit failed"))
+                .when(sender)
+                .editMessageText(
+                        CHAT_ID,
+                        PROMPT_MESSAGE_ID,
+                        msg("create_match.success", matchId),
+                        null);
+
+        assertThatCode(() -> wizard.handleCallback(
+                USER_ID, CHAT_ID, "wizard:confirm", sender))
+                .doesNotThrowAnyException();
+
+        verify(sender).sendMessage(
+                CHAT_ID, msg("create_match.success", matchId), null);
+        assertThat(draftCount()).isZero();
+
+        clearInvocations(sender, matchService);
+        wizard.handleCallback(USER_ID, CHAT_ID, "wizard:confirm", sender);
+        verifyNoInteractions(sender, matchService);
+    }
+
+    @Test
+    void shouldRemoveDraftWhenSuccessEditAndFallbackSendBothFail() throws Exception {
+        stubMessageIds();
+        var today = advanceToConfirmStep();
+        var matchId = UUID.randomUUID();
+        when(matchService.create(any(CreateMatchCommand.class)))
+                .thenReturn(new Match(
+                        matchId,
+                        LocalDateTime.of(today, TIME),
+                        "Поле 1",
+                        10,
+                        MatchStatus.SCHEDULED,
+                        null));
+        doThrow(new RuntimeException("edit failed"))
+                .when(sender)
+                .editMessageText(
+                        CHAT_ID,
+                        PROMPT_MESSAGE_ID,
+                        msg("create_match.success", matchId),
+                        null);
+        doThrow(new RuntimeException("send failed"))
+                .when(sender)
+                .sendMessage(CHAT_ID, msg("create_match.success", matchId), null);
+
+        assertThatCode(() -> wizard.handleCallback(
+                USER_ID, CHAT_ID, "wizard:confirm", sender))
+                .doesNotThrowAnyException();
+
+        verify(sender).editMessageText(
+                CHAT_ID,
+                PROMPT_MESSAGE_ID,
+                msg("create_match.success", matchId),
+                null);
+        verify(sender).sendMessage(
+                CHAT_ID, msg("create_match.success", matchId), null);
+        assertThat(draftCount()).isZero();
+
+        clearInvocations(sender, matchService);
+        wizard.handleCallback(USER_ID, CHAT_ID, "wizard:confirm", sender);
+        verifyNoInteractions(sender, matchService);
+    }
+
+    @Test
     void shouldNotCancelWhileConfirmIsInProgress() throws Exception {
         stubMessageIds();
         var today = advanceToConfirmStep();

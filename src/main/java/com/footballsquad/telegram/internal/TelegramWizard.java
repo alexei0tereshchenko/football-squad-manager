@@ -1,6 +1,7 @@
 package com.footballsquad.telegram.internal;
 
 import com.footballsquad.match.CreateMatchCommand;
+import com.footballsquad.match.Match;
 import com.footballsquad.match.MatchService;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -20,7 +21,6 @@ import java.time.format.DateTimeFormatter;
 import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
@@ -31,7 +31,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 public class TelegramWizard {
 
     private static final Logger log = LoggerFactory.getLogger(TelegramWizard.class);
-    private static final Locale LOCALE = Locale.forLanguageTag("ru");
+    private static final int LOCK_STRIPES = 64;
     private static final Duration DRAFT_TTL = Duration.ofMinutes(30);
     private static final DateTimeFormatter DATE_BUTTON_FORMATTER = DateTimeFormatter.ofPattern("dd.MM");
     private static final List<String> TIME_OPTIONS = List.of("18:00", "19:00", "20:00", "21:00", "22:00");
@@ -48,7 +48,17 @@ public class TelegramWizard {
     // In-memory wizard drafts keyed by (chatId, userId), with a 30-minute TTL.
     // Updates to a single draft are synchronized; confirmation is atomic to prevent duplicate matches.
     private final Map<DraftKey, Draft> drafts = new ConcurrentHashMap<>();
-    private final ConcurrentHashMap<DraftKey, Object> startLocks = new ConcurrentHashMap<>();
+    private final Object[] startLocks = new Object[LOCK_STRIPES];
+
+    {
+        for (int i = 0; i < LOCK_STRIPES; i++) {
+            startLocks[i] = new Object();
+        }
+    }
+
+    private Object startLockFor(DraftKey key) {
+        return startLocks[Math.floorMod(key.hashCode(), LOCK_STRIPES)];
+    }
 
     public TelegramWizard(
             MatchService matchService,
@@ -63,8 +73,7 @@ public class TelegramWizard {
             Integer sourceMessageId,
             TelegramMessageSender sender) {
         var key = new DraftKey(chatId, userId);
-        var lock = startLocks.computeIfAbsent(key, ignored -> new Object());
-        synchronized (lock) {
+        synchronized (startLockFor(key)) {
             var existing = drafts.get(key);
             if (existing != null) {
                 boolean confirming;
@@ -397,7 +406,6 @@ public class TelegramWizard {
         String location;
         Integer maxPlayers;
         int messageId;
-        long version;
         synchronized (draft) {
             if (drafts.get(key) != draft || !canConfirm(draft)) {
                 return;
@@ -410,51 +418,77 @@ public class TelegramWizard {
             location = draft.location;
             maxPlayers = draft.maxPlayers;
             messageId = draft.messageId;
-            version = ++draft.version;
+            draft.version++;
+        }
+
+        Match match;
+        try {
+            match = matchService.create(new CreateMatchCommand(
+                    LocalDateTime.of(date, time), location, maxPlayers));
+        } catch (RuntimeException exception) {
+            log.error("Failed to create match from Telegram wizard for chat {}", chatId, exception);
+            try {
+                restoreErrorUi(chatId, messageId, draft, sender);
+            } catch (RuntimeException uiException) {
+                log.warn("Failed to restore Telegram wizard error UI in chat {}",
+                        chatId, uiException);
+            } finally {
+                deleteForceReplyBestEffort(chatId, takeForceReplyMessageId(draft), sender);
+                synchronized (draft) {
+                    draft.confirming.set(false);
+                    draft.lastActivityAt = Instant.now();
+                }
+            }
+            return;
         }
 
         try {
-            var match = matchService.create(new CreateMatchCommand(
-                    LocalDateTime.of(date, time), location, maxPlayers));
             try {
                 sender.editMessageText(
                         chatId, messageId, msg("create_match.success", match.id()), null);
             } catch (RuntimeException exception) {
                 log.warn("Failed to edit Telegram wizard success message in chat {}", chatId, exception);
-            }
-            deleteForceReplyBestEffort(chatId, takeForceReplyMessageId(draft), sender);
-            if (!drafts.remove(key, draft)) {
-                log.warn("Telegram wizard draft for chat {} was already removed or replaced", chatId);
-            }
-        } catch (RuntimeException exception) {
-            log.error("Failed to create match from Telegram wizard for chat {}", chatId, exception);
-            synchronized (draft) {
-                draft.confirming.set(false);
-                draft.lastActivityAt = Instant.now();
-            }
-            var keyboard = confirmKeyboard();
-            try {
-                sender.editMessageText(chatId, messageId, msg("wizard.error"), keyboard);
-            } catch (RuntimeException editException) {
-                log.warn("Failed to edit Telegram wizard error message in chat {}", chatId, editException);
                 try {
-                    var newMessageId = sender.sendMessage(chatId, msg("wizard.error"), keyboard);
-                    synchronized (draft) {
-                        draft.messageId = newMessageId;
-                        draft.version++;
-                        draft.lastActivityAt = Instant.now();
-                    }
-                    try {
-                        sender.deleteMessage(chatId, messageId);
-                    } catch (RuntimeException deleteException) {
-                        log.warn("Failed to delete Telegram wizard old error message {} in chat {}",
-                                messageId, chatId, deleteException);
-                    }
+                    sender.sendMessage(chatId, msg("create_match.success", match.id()), null);
                 } catch (RuntimeException sendException) {
-                    log.warn("Failed to send Telegram wizard error message in chat {}", chatId, sendException);
+                    log.error("Failed to send Telegram wizard success message in chat {}",
+                            chatId, sendException);
                 }
             }
             deleteForceReplyBestEffort(chatId, takeForceReplyMessageId(draft), sender);
+        } finally {
+            if (!drafts.remove(key, draft)) {
+                log.warn("Telegram wizard draft for chat {} was already removed or replaced", chatId);
+            }
+        }
+    }
+
+    private void restoreErrorUi(
+            long chatId,
+            int messageId,
+            Draft draft,
+            TelegramMessageSender sender) {
+        var keyboard = confirmKeyboard();
+        try {
+            sender.editMessageText(chatId, messageId, msg("wizard.error"), keyboard);
+        } catch (RuntimeException editException) {
+            log.warn("Failed to edit Telegram wizard error message in chat {}", chatId, editException);
+            try {
+                var newMessageId = sender.sendMessage(chatId, msg("wizard.error"), keyboard);
+                synchronized (draft) {
+                    draft.messageId = newMessageId;
+                    draft.version++;
+                    draft.lastActivityAt = Instant.now();
+                }
+                try {
+                    sender.deleteMessage(chatId, messageId);
+                } catch (RuntimeException deleteException) {
+                    log.warn("Failed to delete Telegram wizard old error message {} in chat {}",
+                            messageId, chatId, deleteException);
+                }
+            } catch (RuntimeException sendException) {
+                log.warn("Failed to send Telegram wizard error message in chat {}", chatId, sendException);
+            }
         }
     }
 
@@ -602,7 +636,7 @@ public class TelegramWizard {
     }
 
     private String msg(String key, Object... args) {
-        return messages.getMessage(key, args, LOCALE);
+        return messages.getMessage(key, args, TelegramLocale.TELEGRAM_LOCALE);
     }
 
     private InlineKeyboardMarkup dateKeyboard() {
