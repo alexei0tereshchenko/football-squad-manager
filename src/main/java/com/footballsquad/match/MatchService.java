@@ -51,7 +51,7 @@ public class MatchService {
 
     @Transactional
     public void cancel(UUID id, String reason) {
-        var entity = repository.findById(id)
+        var entity = repository.findByIdForUpdate(id)
                 .orElseThrow(() -> new MatchNotFoundException(id));
         var match = entity.toDomain();
         if (match.status() == MatchStatus.CANCELLED) {
@@ -110,6 +110,12 @@ public class MatchService {
         } else {
             action.run();
         }
+    }
+
+    @Transactional
+    public Optional<Match> lockById(UUID matchId) {
+        Objects.requireNonNull(matchId, "matchId must not be null");
+        return repository.findByIdForUpdate(matchId).map(MatchEntity::toDomain);
     }
 
     @Transactional(readOnly = true)
