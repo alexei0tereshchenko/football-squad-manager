@@ -17,11 +17,13 @@ import org.telegram.telegrambots.meta.api.objects.replykeyboard.InlineKeyboardMa
 import org.telegram.telegrambots.meta.api.objects.replykeyboard.ReplyKeyboard;
 import org.telegram.telegrambots.meta.api.objects.replykeyboard.buttons.InlineKeyboardButton;
 
+import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.LocalTime;
+import java.time.ZoneOffset;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -61,6 +63,9 @@ class TelegramWizardTest {
     private static final int MAX_PLAYERS_FORCE_REPLY_ID = 12;
     private static final Locale LOCALE = Locale.forLanguageTag("ru");
     private static final LocalTime TIME = LocalTime.of(20, 0);
+    private static final Clock FIXED_CLOCK =
+            Clock.fixed(Instant.parse("2026-12-26T19:30:00Z"), ZoneOffset.UTC);
+    private static final LocalDate TODAY = LocalDate.now(FIXED_CLOCK);
 
     @Mock
     TelegramMessageSender sender;
@@ -74,13 +79,13 @@ class TelegramWizardTest {
 
     @BeforeEach
     void setUp() {
-        wizard = new TelegramWizard(matchService, messages);
+        wizard = new TelegramWizard(matchService, messages, FIXED_CLOCK);
     }
 
     @Test
     void shouldStartWizardAndSendDateKeyboard() {
         stubMessageIds();
-        var today = LocalDate.now();
+        var today = TODAY;
 
         wizard.start(USER_ID, CHAT_ID, SOURCE_MESSAGE_ID, sender);
 
@@ -98,12 +103,30 @@ class TelegramWizardTest {
     }
 
     @Test
-    void shouldShowTimeKeyboardAfterDateCallback() {
+    void shouldShowOnlyFuturePresetTimesForToday() {
         stubMessageIds();
-        var today = LocalDate.now();
         wizard.start(USER_ID, CHAT_ID, SOURCE_MESSAGE_ID, sender);
 
-        wizard.handleCallback(USER_ID, CHAT_ID, "wizard:date:" + today, sender);
+        wizard.handleCallback(USER_ID, CHAT_ID, "wizard:date:" + TODAY, sender);
+
+        var markupCaptor = ArgumentCaptor.forClass(InlineKeyboardMarkup.class);
+        verify(sender).editMessageText(
+                eq(CHAT_ID), eq(PROMPT_MESSAGE_ID), eq(msg("wizard.time.prompt")), markupCaptor.capture());
+        var buttons = buttons(markupCaptor.getValue());
+        assertThat(buttons).hasSize(3);
+        assertThat(buttons).extracting(InlineKeyboardButton::getCallbackData)
+                .containsExactly(
+                        "wizard:time:20:00",
+                        "wizard:time:21:00",
+                        "wizard:time:22:00");
+    }
+
+    @Test
+    void shouldShowAllPresetTimesForFutureDate() {
+        stubMessageIds();
+        wizard.start(USER_ID, CHAT_ID, SOURCE_MESSAGE_ID, sender);
+
+        wizard.handleCallback(USER_ID, CHAT_ID, "wizard:date:" + TODAY.plusDays(1), sender);
 
         var markupCaptor = ArgumentCaptor.forClass(InlineKeyboardMarkup.class);
         verify(sender).editMessageText(
@@ -117,6 +140,76 @@ class TelegramWizardTest {
                         "wizard:time:20:00",
                         "wizard:time:21:00",
                         "wizard:time:22:00");
+    }
+
+    @Test
+    void shouldIgnorePastTimeCallbackForTodayAndAcceptFutureTime() throws Exception {
+        stubMessageIds();
+        advanceToTimeStep();
+        var draft = activeDraft();
+        clearInvocations(sender);
+
+        wizard.handleCallback(USER_ID, CHAT_ID, "wizard:time:18:00", sender);
+
+        verifyNoInteractions(sender);
+        assertThat(getDraftField(draft, "step").toString()).isEqualTo("WAITING_TIME");
+        assertThat(getDraftField(draft, "time")).isNull();
+
+        wizard.handleCallback(USER_ID, CHAT_ID, "wizard:time:21:00", sender);
+
+        verify(sender).sendForceReply(
+                CHAT_ID, msg("wizard.location.force_reply"), SOURCE_MESSAGE_ID);
+        verify(sender).editMessageText(
+                eq(CHAT_ID), eq(PROMPT_MESSAGE_ID), eq(msg("wizard.location.prompt")), isNull());
+        assertThat(getDraftField(draft, "step").toString()).isEqualTo("WAITING_LOCATION");
+        assertThat(getDraftField(draft, "time")).isEqualTo(LocalTime.of(21, 0));
+    }
+
+    @Test
+    void shouldRejectCurrentTimeCallbackForToday() throws Exception {
+        wizard = new TelegramWizard(
+                matchService,
+                messages,
+                Clock.fixed(Instant.parse("2026-12-26T20:00:00Z"), ZoneOffset.UTC));
+        stubMessageIds();
+        advanceToTimeStep();
+        var draft = activeDraft();
+        clearInvocations(sender);
+
+        wizard.handleCallback(USER_ID, CHAT_ID, "wizard:time:20:00", sender);
+
+        verifyNoInteractions(sender);
+        assertThat(getDraftField(draft, "step").toString()).isEqualTo("WAITING_TIME");
+        assertThat(getDraftField(draft, "time")).isNull();
+    }
+
+    @Test
+    void shouldShowNoTimesTodayAndStayWaitingDateWhenClockAt23() throws Exception {
+        wizard = new TelegramWizard(
+                matchService,
+                messages,
+                Clock.fixed(Instant.parse("2026-12-26T23:00:00Z"), ZoneOffset.UTC));
+        stubMessageIds();
+        wizard.start(USER_ID, CHAT_ID, SOURCE_MESSAGE_ID, sender);
+        clearInvocations(sender);
+
+        wizard.handleCallback(USER_ID, CHAT_ID, "wizard:date:" + TODAY, sender);
+
+        var markupCaptor = ArgumentCaptor.forClass(InlineKeyboardMarkup.class);
+        verify(sender).editMessageText(
+                eq(CHAT_ID),
+                eq(PROMPT_MESSAGE_ID),
+                eq(msg("wizard.no_times_today")),
+                markupCaptor.capture());
+        assertThat(buttons(markupCaptor.getValue())).hasSize(7);
+        verify(sender, never()).editMessageText(
+                eq(CHAT_ID),
+                eq(PROMPT_MESSAGE_ID),
+                eq(msg("wizard.time.prompt")),
+                any(InlineKeyboardMarkup.class));
+        var draft = activeDraft();
+        assertThat(getDraftField(draft, "step").toString()).isEqualTo("WAITING_DATE");
+        assertThat(getDraftField(draft, "date")).isNull();
     }
 
     @Test
@@ -574,7 +667,7 @@ class TelegramWizardTest {
                 .editMessageText(CHAT_ID, PROMPT_MESSAGE_ID, msg("wizard.expired"), null);
 
         assertThatCode(() -> wizard.handleCallback(
-                USER_ID, CHAT_ID, "wizard:date:" + LocalDate.now(), sender))
+                USER_ID, CHAT_ID, "wizard:date:" + TODAY, sender))
                 .doesNotThrowAnyException();
 
         verify(sender).editMessageText(
@@ -774,7 +867,7 @@ class TelegramWizardTest {
         clearInvocations(sender);
 
         wizard.handleCallback(
-                USER_ID, CHAT_ID, "wizard:date:" + LocalDate.now().minusDays(1), sender);
+                USER_ID, CHAT_ID, "wizard:date:" + TODAY.minusDays(1), sender);
 
         verifyNoInteractions(sender);
         var draft = activeDraft();
@@ -789,7 +882,7 @@ class TelegramWizardTest {
         clearInvocations(sender);
 
         wizard.handleCallback(
-                USER_ID, CHAT_ID, "wizard:date:" + LocalDate.now().plusDays(7), sender);
+                USER_ID, CHAT_ID, "wizard:date:" + TODAY.plusDays(7), sender);
 
         verifyNoInteractions(sender);
         var draft = activeDraft();
@@ -853,8 +946,7 @@ class TelegramWizardTest {
 
         verifyNoInteractions(sender);
 
-        var today = LocalDate.now();
-        wizard.handleCallback(USER_ID, CHAT_ID, "wizard:date:" + today, sender);
+        wizard.handleCallback(USER_ID, CHAT_ID, "wizard:date:" + TODAY, sender);
         verify(sender).editMessageText(
                 eq(CHAT_ID), eq(PROMPT_MESSAGE_ID), eq(msg("wizard.time.prompt")), any(InlineKeyboardMarkup.class));
     }
@@ -866,7 +958,7 @@ class TelegramWizardTest {
         var draft = activeDraft();
         clearInvocations(sender);
 
-        wizard.handleCallback(USER_ID, CHAT_ID, "wizard:date:" + LocalDate.now(), sender);
+        wizard.handleCallback(USER_ID, CHAT_ID, "wizard:date:" + TODAY, sender);
 
         verifyNoInteractions(sender);
         assertThat(getDraftField(draft, "step").toString()).isEqualTo("WAITING_TIME");
@@ -927,7 +1019,7 @@ class TelegramWizardTest {
         clearInvocations(sender);
 
         wizard.handleText(2L, 3L, "Поле 1", sender);
-        wizard.handleCallback(2L, 3L, "wizard:date:" + LocalDate.now(), sender);
+        wizard.handleCallback(2L, 3L, "wizard:date:" + TODAY, sender);
         wizard.handleText(99L, 1L, "Поле 1", sender);
 
         verifyNoInteractions(sender);
@@ -1016,6 +1108,40 @@ class TelegramWizardTest {
     }
 
     @Test
+    void shouldCancelActiveDraftWithCancelledMessage() throws Exception {
+        stubMessageIds();
+        advanceToLocationStep();
+        clearInvocations(sender);
+
+        wizard.cancel(USER_ID, CHAT_ID, sender);
+
+        verify(sender).editMessageText(
+                CHAT_ID, PROMPT_MESSAGE_ID, msg("wizard.cancelled"), null);
+        verify(sender).deleteMessage(CHAT_ID, LOCATION_FORCE_REPLY_ID);
+        verify(sender, never()).sendMessage(
+                eq(CHAT_ID), eq(msg("wizard.not_active")), any());
+        assertThat(draftCount()).isZero();
+    }
+
+    @Test
+    void shouldCancelExpiredDraftWithExpiredMessage() throws Exception {
+        stubMessageIds();
+        advanceToLocationStep();
+        setDraftField(activeDraft(), "lastActivityAt",
+                Instant.now().minus(Duration.ofMinutes(31)));
+        clearInvocations(sender);
+
+        wizard.cancel(USER_ID, CHAT_ID, sender);
+
+        verify(sender).editMessageText(
+                CHAT_ID, PROMPT_MESSAGE_ID, msg("wizard.expired"), null);
+        verify(sender).deleteMessage(CHAT_ID, LOCATION_FORCE_REPLY_ID);
+        verify(sender, never()).sendMessage(
+                eq(CHAT_ID), eq(msg("wizard.not_active")), any());
+        assertThat(draftCount()).isZero();
+    }
+
+    @Test
     void shouldCancelSilentlyWithoutMessageWhenNoDraft() {
         wizard.cancelSilently(USER_ID, CHAT_ID, sender);
 
@@ -1039,6 +1165,24 @@ class TelegramWizardTest {
     }
 
     @Test
+    void shouldCancelSilentlyExpiredDraftWithExpiredMessage() throws Exception {
+        stubMessageIds();
+        advanceToLocationStep();
+        setDraftField(activeDraft(), "lastActivityAt",
+                Instant.now().minus(Duration.ofMinutes(31)));
+        clearInvocations(sender);
+
+        wizard.cancelSilently(USER_ID, CHAT_ID, sender);
+
+        verify(sender).editMessageText(
+                CHAT_ID, PROMPT_MESSAGE_ID, msg("wizard.expired"), null);
+        verify(sender).deleteMessage(CHAT_ID, LOCATION_FORCE_REPLY_ID);
+        verify(sender, never()).sendMessage(
+                eq(CHAT_ID), eq(msg("wizard.not_active")), any());
+        assertThat(draftCount()).isZero();
+    }
+
+    @Test
     void shouldCleanUpExpiredDraftAndIgnoreCallback() throws Exception {
         stubMessageIds();
         advanceToLocationStep();
@@ -1046,7 +1190,7 @@ class TelegramWizardTest {
                 Instant.now().minus(Duration.ofMinutes(31)));
         clearInvocations(sender);
 
-        wizard.handleCallback(USER_ID, CHAT_ID, "wizard:date:" + LocalDate.now(), sender);
+        wizard.handleCallback(USER_ID, CHAT_ID, "wizard:date:" + TODAY, sender);
 
         verify(sender).editMessageText(
                 CHAT_ID, PROMPT_MESSAGE_ID, msg("wizard.expired"), null);
@@ -1071,7 +1215,7 @@ class TelegramWizardTest {
         wizard.start(USER_ID, CHAT_ID, SOURCE_MESSAGE_ID, sender);
 
         verify(sender).editMessageText(
-                CHAT_ID, PROMPT_MESSAGE_ID, msg("wizard.cancelled"), null);
+                CHAT_ID, PROMPT_MESSAGE_ID, msg("wizard.expired"), null);
         verify(sender).deleteMessage(CHAT_ID, LOCATION_FORCE_REPLY_ID);
         verify(sender).sendMessage(
                 eq(CHAT_ID), eq(msg("wizard.date.prompt")), any(ReplyKeyboard.class));
@@ -1429,10 +1573,20 @@ class TelegramWizardTest {
     }
 
     private LocalDate advanceToTimeStep() {
-        var today = LocalDate.now();
+        var today = LocalDate.now(wizardClock());
         wizard.start(USER_ID, CHAT_ID, SOURCE_MESSAGE_ID, sender);
         wizard.handleCallback(USER_ID, CHAT_ID, "wizard:date:" + today, sender);
         return today;
+    }
+
+    private Clock wizardClock() {
+        try {
+            var field = TelegramWizard.class.getDeclaredField("clock");
+            field.setAccessible(true);
+            return (Clock) field.get(wizard);
+        } catch (ReflectiveOperationException exception) {
+            throw new AssertionError(exception);
+        }
     }
 
     private LocalDate advanceToLocationStep() {

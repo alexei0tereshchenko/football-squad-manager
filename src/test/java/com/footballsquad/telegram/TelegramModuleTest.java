@@ -8,15 +8,20 @@ import com.footballsquad.telegram.internal.TelegramMessageSender;
 import com.footballsquad.telegram.internal.TelegramWizard;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Qualifier;
+import org.springframework.context.MessageSource;
 import org.springframework.context.annotation.Import;
 import org.springframework.modulith.test.ApplicationModuleTest;
 import org.springframework.test.context.TestPropertySource;
 import org.telegram.telegrambots.meta.api.objects.replykeyboard.InlineKeyboardMarkup;
 import org.telegram.telegrambots.meta.api.objects.replykeyboard.ReplyKeyboard;
 
+import java.time.Clock;
+import java.time.Instant;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.LocalTime;
+import java.time.ZoneOffset;
 import java.util.UUID;
 import java.util.regex.Pattern;
 
@@ -33,6 +38,8 @@ class TelegramModuleTest {
 
     private static final Pattern UUID_PATTERN = Pattern.compile(
             "[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}");
+    private static final Clock CLOCK =
+            Clock.fixed(Instant.parse("2026-12-26T10:00:00Z"), ZoneOffset.UTC);
 
     @Autowired
     TelegramCommandHandler handler;
@@ -41,7 +48,8 @@ class TelegramModuleTest {
     MatchService matchService;
 
     @Autowired
-    TelegramWizard wizard;
+    @Qualifier("telegramMessageSource")
+    MessageSource messageSource;
 
     @Test
     void shouldReplyToStartCommand() {
@@ -78,7 +86,8 @@ class TelegramModuleTest {
     @Test
     void shouldCreateAndPersistMatchFromWizard() {
         var sender = new RecordingSender();
-        var today = LocalDate.now();
+        var today = LocalDate.now(CLOCK);
+        var wizard = new TelegramWizard(matchService, messageSource, CLOCK);
         wizard.start(42L, 123L, 42, sender);
         wizard.handleCallback(42L, 123L, "wizard:date:" + today, sender);
         wizard.handleCallback(42L, 123L, "wizard:time:20:00", sender);
