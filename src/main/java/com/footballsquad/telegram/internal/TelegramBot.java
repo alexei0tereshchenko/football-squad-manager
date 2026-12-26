@@ -189,14 +189,16 @@ public class TelegramBot implements SpringLongPollingBot, LongPollingUpdateConsu
             wizard.handleCallback(userId, chatId, callbackQuery.getData(), this);
         } catch (Exception ex) {
             log.error("Failed to process Telegram callback query", ex);
-            try {
-                sendMessage(
-                        chatId,
-                        messages.getMessage(
-                                "telegram.internal_error", null, TelegramLocale.TELEGRAM_LOCALE),
-                        null);
-            } catch (RuntimeException sendException) {
-                log.error("Failed to send Telegram internal error reply", sendException);
+            if (authorization.isAllowed(chatId, userId)) {
+                try {
+                    sendMessage(
+                            chatId,
+                            messages.getMessage(
+                                    "telegram.internal_error", null, TelegramLocale.TELEGRAM_LOCALE),
+                            null);
+                } catch (RuntimeException sendException) {
+                    log.error("Failed to send Telegram internal error reply", sendException);
+                }
             }
         } finally {
             answerCallbackQuery(callbackQueryId, null);

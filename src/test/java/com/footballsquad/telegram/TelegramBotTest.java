@@ -29,7 +29,9 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.lenient;
+import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
@@ -102,6 +104,41 @@ class TelegramBotTest {
         assertThat(bot.sentMessages()).extracting(SendMessage::getChatId).containsExactly("123");
         assertThat(bot.sentMessages()).extracting(SendMessage::getText)
                 .containsExactly("Произошла внутренняя ошибка. Попробуйте позже.");
+        assertThat(bot.answeredCallbackIds()).containsExactly("cb-1");
+        assertThat(bot.answeredCallbackTexts()).containsExactly((String) null);
+    }
+
+    @Test
+    void onUpdateReceivedRechecksAuthorizationBeforeSendingCallbackError() {
+        var authorization = mock(TelegramAuthorization.class);
+        when(authorization.isAllowed(123L, 42L)).thenReturn(true);
+        var bot = new CapturingTelegramBot(commandHandler, authorization, wizard);
+        doThrow(new RuntimeException("wizard failed")).when(wizard)
+                .handleCallback(42L, 123L, "wizard:confirm", bot);
+
+        assertThatCode(() -> bot.onUpdateReceived(callbackUpdate("cb-1", "wizard:confirm", 123L, 42L)))
+                .doesNotThrowAnyException();
+
+        verify(authorization, times(2)).isAllowed(123L, 42L);
+        assertThat(bot.sentMessages()).extracting(SendMessage::getChatId).containsExactly("123");
+        assertThat(bot.sentMessages()).extracting(SendMessage::getText)
+                .containsExactly("Произошла внутренняя ошибка. Попробуйте позже.");
+        assertThat(bot.answeredCallbackIds()).containsExactly("cb-1");
+    }
+
+    @Test
+    void onUpdateReceivedSkipsCallbackErrorWhenAuthorizationRevoked() {
+        var authorization = mock(TelegramAuthorization.class);
+        when(authorization.isAllowed(123L, 42L)).thenReturn(true, false);
+        var bot = new CapturingTelegramBot(commandHandler, authorization, wizard);
+        doThrow(new RuntimeException("wizard failed")).when(wizard)
+                .handleCallback(42L, 123L, "wizard:confirm", bot);
+
+        assertThatCode(() -> bot.onUpdateReceived(callbackUpdate("cb-1", "wizard:confirm", 123L, 42L)))
+                .doesNotThrowAnyException();
+
+        verify(authorization, times(2)).isAllowed(123L, 42L);
+        assertThat(bot.sentMessages()).isEmpty();
         assertThat(bot.answeredCallbackIds()).containsExactly("cb-1");
         assertThat(bot.answeredCallbackTexts()).containsExactly((String) null);
     }

@@ -17,7 +17,6 @@ import org.telegram.telegrambots.meta.api.objects.replykeyboard.InlineKeyboardMa
 import org.telegram.telegrambots.meta.api.objects.replykeyboard.ReplyKeyboard;
 import org.telegram.telegrambots.meta.api.objects.replykeyboard.buttons.InlineKeyboardButton;
 
-import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDate;
@@ -63,9 +62,9 @@ class TelegramWizardTest {
     private static final int MAX_PLAYERS_FORCE_REPLY_ID = 12;
     private static final Locale LOCALE = Locale.forLanguageTag("ru");
     private static final LocalTime TIME = LocalTime.of(20, 0);
-    private static final Clock FIXED_CLOCK =
-            Clock.fixed(Instant.parse("2026-12-26T19:30:00Z"), ZoneOffset.UTC);
-    private static final LocalDate TODAY = LocalDate.now(FIXED_CLOCK);
+    private static final Instant INITIAL_INSTANT = Instant.parse("2026-12-26T19:30:00Z");
+    private static final ZoneOffset ZONE = ZoneOffset.UTC;
+    private static final LocalDate TODAY = INITIAL_INSTANT.atZone(ZONE).toLocalDate();
 
     @Mock
     TelegramMessageSender sender;
@@ -75,11 +74,13 @@ class TelegramWizardTest {
 
     private final ResourceBundleMessageSource messages = TestTelegramMessages.newMessageSource();
 
+    private MutableClock clock;
     private TelegramWizard wizard;
 
     @BeforeEach
     void setUp() {
-        wizard = new TelegramWizard(matchService, messages, FIXED_CLOCK);
+        clock = new MutableClock(INITIAL_INSTANT, ZONE);
+        wizard = new TelegramWizard(matchService, messages, clock);
     }
 
     @Test
@@ -167,10 +168,7 @@ class TelegramWizardTest {
 
     @Test
     void shouldRejectCurrentTimeCallbackForToday() throws Exception {
-        wizard = new TelegramWizard(
-                matchService,
-                messages,
-                Clock.fixed(Instant.parse("2026-12-26T20:00:00Z"), ZoneOffset.UTC));
+        clock.setInstant(Instant.parse("2026-12-26T20:00:00Z"));
         stubMessageIds();
         advanceToTimeStep();
         var draft = activeDraft();
@@ -185,10 +183,7 @@ class TelegramWizardTest {
 
     @Test
     void shouldShowNoTimesTodayAndStayWaitingDateWhenClockAt23() throws Exception {
-        wizard = new TelegramWizard(
-                matchService,
-                messages,
-                Clock.fixed(Instant.parse("2026-12-26T23:00:00Z"), ZoneOffset.UTC));
+        clock.setInstant(Instant.parse("2026-12-26T23:00:00Z"));
         stubMessageIds();
         wizard.start(USER_ID, CHAT_ID, SOURCE_MESSAGE_ID, sender);
         clearInvocations(sender);
@@ -308,6 +303,25 @@ class TelegramWizardTest {
         assertThat(draftCount()).isEqualTo(1);
         clearInvocations(sender);
         wizard.handleText(USER_ID, CHAT_ID, "ignored", sender);
+        verifyNoInteractions(sender);
+    }
+
+    @Test
+    void shouldRefreshLastActivityAtWhenConfirmFails() throws Exception {
+        clock.setInstant(Instant.parse("2030-01-01T10:00:00Z"));
+        stubMessageIds();
+        advanceToConfirmStep();
+        clock.advance(Duration.ofMinutes(20));
+        when(matchService.create(any(CreateMatchCommand.class)))
+                .thenThrow(new IllegalArgumentException("failed"));
+
+        wizard.handleCallback(USER_ID, CHAT_ID, "wizard:confirm", sender);
+        clearInvocations(sender);
+        clock.advance(Duration.ofMinutes(20));
+
+        wizard.expireDrafts(sender);
+
+        assertThat(draftCount()).isEqualTo(1);
         verifyNoInteractions(sender);
     }
 
@@ -450,6 +464,8 @@ class TelegramWizardTest {
                         10,
                         MatchStatus.SCHEDULED,
                         null));
+        when(sender.sendMessage(CHAT_ID, msg("create_match.success", matchId), null))
+                .thenReturn(13);
         doThrow(new RuntimeException("edit failed"))
                 .when(sender)
                 .editMessageText(
@@ -464,11 +480,48 @@ class TelegramWizardTest {
 
         verify(sender).sendMessage(
                 CHAT_ID, msg("create_match.success", matchId), null);
+        verify(sender).deleteMessage(CHAT_ID, PROMPT_MESSAGE_ID);
         assertThat(draftCount()).isZero();
 
         clearInvocations(sender, matchService);
         wizard.handleCallback(USER_ID, CHAT_ID, "wizard:confirm", sender);
         verifyNoInteractions(sender, matchService);
+    }
+
+    @Test
+    void shouldRemoveDraftWhenDeletingStaleConfirmMessageFails() throws Exception {
+        stubMessageIds();
+        var today = advanceToConfirmStep();
+        var matchId = UUID.randomUUID();
+        when(matchService.create(any(CreateMatchCommand.class)))
+                .thenReturn(new Match(
+                        matchId,
+                        LocalDateTime.of(today, TIME),
+                        "Поле 1",
+                        10,
+                        MatchStatus.SCHEDULED,
+                        null));
+        when(sender.sendMessage(CHAT_ID, msg("create_match.success", matchId), null))
+                .thenReturn(13);
+        doThrow(new RuntimeException("edit failed"))
+                .when(sender)
+                .editMessageText(
+                        CHAT_ID,
+                        PROMPT_MESSAGE_ID,
+                        msg("create_match.success", matchId),
+                        null);
+        doThrow(new RuntimeException("delete failed"))
+                .when(sender)
+                .deleteMessage(CHAT_ID, PROMPT_MESSAGE_ID);
+
+        assertThatCode(() -> wizard.handleCallback(
+                USER_ID, CHAT_ID, "wizard:confirm", sender))
+                .doesNotThrowAnyException();
+
+        verify(sender).sendMessage(
+                CHAT_ID, msg("create_match.success", matchId), null);
+        verify(sender).deleteMessage(CHAT_ID, PROMPT_MESSAGE_ID);
+        assertThat(draftCount()).isZero();
     }
 
     @Test
@@ -506,6 +559,7 @@ class TelegramWizardTest {
                 null);
         verify(sender).sendMessage(
                 CHAT_ID, msg("create_match.success", matchId), null);
+        verify(sender, never()).deleteMessage(CHAT_ID, PROMPT_MESSAGE_ID);
         assertThat(draftCount()).isZero();
 
         clearInvocations(sender, matchService);
@@ -659,8 +713,7 @@ class TelegramWizardTest {
     void shouldIgnoreExpiredDraftWhenCleanupEditFails() throws Exception {
         stubMessageIds();
         advanceToLocationStep();
-        setDraftField(activeDraft(), "lastActivityAt",
-                Instant.now().minus(Duration.ofMinutes(31)));
+        clock.advance(Duration.ofMinutes(31));
         clearInvocations(sender);
         doThrow(new RuntimeException("edit failed"))
                 .when(sender)
@@ -816,30 +869,32 @@ class TelegramWizardTest {
     void shouldRefreshTtlOnInvalidLocationRetry() throws Exception {
         stubMessageIds();
         advanceToLocationStep();
-        var draft = activeDraft();
-        var stale = Instant.now().minus(Duration.ofMinutes(29));
-        setDraftField(draft, "lastActivityAt", stale);
+        clock.advance(Duration.ofMinutes(29));
 
         wizard.handleText(USER_ID, CHAT_ID, "   ", sender);
+        clearInvocations(sender);
+        clock.advance(Duration.ofMinutes(11));
 
-        assertThat((Instant) getDraftField(draft, "lastActivityAt"))
-                .isAfter(stale)
-                .isAfterOrEqualTo(Instant.now().minusSeconds(5));
+        wizard.expireDrafts(sender);
+
+        assertThat(draftCount()).isEqualTo(1);
+        verifyNoInteractions(sender);
     }
 
     @Test
     void shouldRefreshTtlOnInvalidMaxPlayersRetry() throws Exception {
         stubMessageIds();
         advanceToMaxPlayersStep();
-        var draft = activeDraft();
-        var stale = Instant.now().minus(Duration.ofMinutes(29));
-        setDraftField(draft, "lastActivityAt", stale);
+        clock.advance(Duration.ofMinutes(29));
 
         wizard.handleText(USER_ID, CHAT_ID, "abc", sender);
+        clearInvocations(sender);
+        clock.advance(Duration.ofMinutes(11));
 
-        assertThat((Instant) getDraftField(draft, "lastActivityAt"))
-                .isAfter(stale)
-                .isAfterOrEqualTo(Instant.now().minusSeconds(5));
+        wizard.expireDrafts(sender);
+
+        assertThat(draftCount()).isEqualTo(1);
+        verifyNoInteractions(sender);
     }
 
     @Test
@@ -1127,8 +1182,7 @@ class TelegramWizardTest {
     void shouldCancelExpiredDraftWithExpiredMessage() throws Exception {
         stubMessageIds();
         advanceToLocationStep();
-        setDraftField(activeDraft(), "lastActivityAt",
-                Instant.now().minus(Duration.ofMinutes(31)));
+        clock.advance(Duration.ofMinutes(31));
         clearInvocations(sender);
 
         wizard.cancel(USER_ID, CHAT_ID, sender);
@@ -1168,8 +1222,7 @@ class TelegramWizardTest {
     void shouldCancelSilentlyExpiredDraftWithExpiredMessage() throws Exception {
         stubMessageIds();
         advanceToLocationStep();
-        setDraftField(activeDraft(), "lastActivityAt",
-                Instant.now().minus(Duration.ofMinutes(31)));
+        clock.advance(Duration.ofMinutes(31));
         clearInvocations(sender);
 
         wizard.cancelSilently(USER_ID, CHAT_ID, sender);
@@ -1186,8 +1239,7 @@ class TelegramWizardTest {
     void shouldCleanUpExpiredDraftAndIgnoreCallback() throws Exception {
         stubMessageIds();
         advanceToLocationStep();
-        setDraftField(activeDraft(), "lastActivityAt",
-                Instant.now().minus(Duration.ofMinutes(31)));
+        clock.advance(Duration.ofMinutes(31));
         clearInvocations(sender);
 
         wizard.handleCallback(USER_ID, CHAT_ID, "wizard:date:" + TODAY, sender);
@@ -1208,8 +1260,7 @@ class TelegramWizardTest {
     void shouldCleanUpExpiredDraftWhenStartingAgain() throws Exception {
         stubMessageIds();
         advanceToLocationStep();
-        setDraftField(activeDraft(), "lastActivityAt",
-                Instant.now().minus(Duration.ofMinutes(31)));
+        clock.advance(Duration.ofMinutes(31));
         clearInvocations(sender);
 
         wizard.start(USER_ID, CHAT_ID, SOURCE_MESSAGE_ID, sender);
@@ -1243,8 +1294,7 @@ class TelegramWizardTest {
     void shouldExpireDraftAndCleanUpWhenExpiring() throws Exception {
         stubMessageIds();
         advanceToLocationStep();
-        setDraftField(activeDraft(), "lastActivityAt",
-                Instant.now().minus(Duration.ofMinutes(31)));
+        clock.advance(Duration.ofMinutes(31));
         clearInvocations(sender);
 
         wizard.expireDrafts(sender);
@@ -1261,7 +1311,7 @@ class TelegramWizardTest {
         advanceToConfirmStep();
         var draft = activeDraft();
         ((AtomicBoolean) getDraftField(draft, "confirming")).set(true);
-        setDraftField(draft, "lastActivityAt", Instant.now().minus(Duration.ofMinutes(31)));
+        clock.advance(Duration.ofMinutes(31));
         clearInvocations(sender);
 
         wizard.expireDrafts(sender);
@@ -1274,8 +1324,7 @@ class TelegramWizardTest {
     void shouldRemoveExpiredDraftWithoutCleanupWhenSenderIsNull() throws Exception {
         stubMessageIds();
         advanceToLocationStep();
-        setDraftField(activeDraft(), "lastActivityAt",
-                Instant.now().minus(Duration.ofMinutes(31)));
+        clock.advance(Duration.ofMinutes(31));
         clearInvocations(sender);
 
         wizard.expireDrafts(null);
@@ -1288,8 +1337,7 @@ class TelegramWizardTest {
     void shouldNotExpireFreshDraft() throws Exception {
         stubMessageIds();
         advanceToLocationStep();
-        setDraftField(activeDraft(), "lastActivityAt",
-                Instant.now().minus(Duration.ofMinutes(29)));
+        clock.advance(Duration.ofMinutes(29));
         clearInvocations(sender);
 
         wizard.expireDrafts(sender);
@@ -1302,8 +1350,7 @@ class TelegramWizardTest {
     void shouldNotThrowWhenExpiredDraftCleanupFails() throws Exception {
         stubMessageIds();
         advanceToLocationStep();
-        setDraftField(activeDraft(), "lastActivityAt",
-                Instant.now().minus(Duration.ofMinutes(31)));
+        clock.advance(Duration.ofMinutes(31));
         clearInvocations(sender);
         doThrow(new RuntimeException("edit failed"))
                 .when(sender)
@@ -1324,8 +1371,7 @@ class TelegramWizardTest {
     void shouldCleanUpExpiredDraftAndIgnoreText() throws Exception {
         stubMessageIds();
         advanceToLocationStep();
-        setDraftField(activeDraft(), "lastActivityAt",
-                Instant.now().minus(Duration.ofMinutes(31)));
+        clock.advance(Duration.ofMinutes(31));
         clearInvocations(sender);
         doThrow(new RuntimeException("edit failed"))
                 .when(sender)
@@ -1573,20 +1619,10 @@ class TelegramWizardTest {
     }
 
     private LocalDate advanceToTimeStep() {
-        var today = LocalDate.now(wizardClock());
+        var today = LocalDate.now(clock);
         wizard.start(USER_ID, CHAT_ID, SOURCE_MESSAGE_ID, sender);
         wizard.handleCallback(USER_ID, CHAT_ID, "wizard:date:" + today, sender);
         return today;
-    }
-
-    private Clock wizardClock() {
-        try {
-            var field = TelegramWizard.class.getDeclaredField("clock");
-            field.setAccessible(true);
-            return (Clock) field.get(wizard);
-        } catch (ReflectiveOperationException exception) {
-            throw new AssertionError(exception);
-        }
     }
 
     private LocalDate advanceToLocationStep() {

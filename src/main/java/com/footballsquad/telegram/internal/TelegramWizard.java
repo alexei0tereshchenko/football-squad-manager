@@ -103,7 +103,7 @@ public class TelegramWizard {
             draft.chatId = chatId;
             draft.sourceMessageId = sourceMessageId;
             draft.step = Step.WAITING_DATE;
-            draft.lastActivityAt = Instant.now();
+            draft.lastActivityAt = clock.instant();
             draft.messageId = sender.sendMessage(chatId, msg("wizard.date.prompt"), dateKeyboard());
             drafts.put(key, draft);
         }
@@ -143,7 +143,7 @@ public class TelegramWizard {
                 if (hasTimes) {
                     draft.date = date;
                     draft.step = Step.WAITING_TIME;
-                    draft.lastActivityAt = Instant.now();
+                    draft.lastActivityAt = clock.instant();
                     version = ++draft.version;
                 } else {
                     version = draft.version;
@@ -206,7 +206,7 @@ public class TelegramWizard {
                     draft.time = time;
                     draft.step = Step.WAITING_LOCATION;
                     draft.forceReplyMessageId = newForceReplyMessageId;
-                    draft.lastActivityAt = Instant.now();
+                    draft.lastActivityAt = clock.instant();
                     draft.version++;
                 }
             }
@@ -287,7 +287,7 @@ public class TelegramWizard {
                     draft.location = normalized;
                     draft.forceReplyMessageId = newForceReplyMessageId;
                     draft.step = Step.WAITING_MAX_PLAYERS;
-                    draft.lastActivityAt = Instant.now();
+                    draft.lastActivityAt = clock.instant();
                     draft.version++;
                 }
             }
@@ -337,7 +337,7 @@ public class TelegramWizard {
                 draft.maxPlayers = maxPlayers;
                 draft.step = Step.CONFIRM;
                 draft.forceReplyMessageId = null;
-                draft.lastActivityAt = Instant.now();
+                draft.lastActivityAt = clock.instant();
                 draft.version++;
                 forceReplyToDelete = oldForceReplyMessageId;
             }
@@ -390,7 +390,7 @@ public class TelegramWizard {
     }
 
     public void expireDrafts(TelegramMessageSender senderOrNull) {
-        var now = Instant.now();
+        var now = clock.instant();
         for (var entry : drafts.entrySet()) {
             var key = entry.getKey();
             var draft = entry.getValue();
@@ -451,7 +451,7 @@ public class TelegramWizard {
                 deleteForceReplyBestEffort(chatId, takeForceReplyMessageId(draft), sender);
                 synchronized (draft) {
                     draft.confirming.set(false);
-                    draft.lastActivityAt = Instant.now();
+                    draft.lastActivityAt = clock.instant();
                 }
             }
             return;
@@ -465,6 +465,12 @@ public class TelegramWizard {
                 log.warn("Failed to edit Telegram wizard success message in chat {}", chatId, exception);
                 try {
                     sender.sendMessage(chatId, msg("create_match.success", match.id()), null);
+                    try {
+                        sender.deleteMessage(chatId, messageId);
+                    } catch (RuntimeException deleteException) {
+                        log.warn("Failed to delete stale Telegram wizard confirmation message {} in chat {}",
+                                messageId, chatId, deleteException);
+                    }
                 } catch (RuntimeException sendException) {
                     log.error("Failed to send Telegram wizard success message in chat {}",
                             chatId, sendException);
@@ -493,7 +499,7 @@ public class TelegramWizard {
                 synchronized (draft) {
                     draft.messageId = newMessageId;
                     draft.version++;
-                    draft.lastActivityAt = Instant.now();
+                    draft.lastActivityAt = clock.instant();
                 }
                 try {
                     sender.deleteMessage(chatId, messageId);
@@ -530,9 +536,9 @@ public class TelegramWizard {
         return draft;
     }
 
-    private static boolean isExpiredLocked(Draft draft) {
+    private boolean isExpiredLocked(Draft draft) {
         return draft.lastActivityAt != null
-                && draft.lastActivityAt.plus(DRAFT_TTL).isBefore(Instant.now());
+                && draft.lastActivityAt.plus(DRAFT_TTL).isBefore(clock.instant());
     }
 
     private boolean isAllowedDate(LocalDate date) {
@@ -604,7 +610,7 @@ public class TelegramWizard {
                     && draft.version == version;
             if (applied) {
                 draft.forceReplyMessageId = newForceReplyMessageId;
-                draft.lastActivityAt = Instant.now();
+                draft.lastActivityAt = clock.instant();
                 draft.version++;
             }
         }
