@@ -9,18 +9,22 @@ import com.footballsquad.match.MatchNotFoundException;
 import com.footballsquad.match.MatchService;
 import com.footballsquad.match.MatchStatus;
 import org.springframework.context.ApplicationEventPublisher;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionSynchronization;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 import java.util.List;
+import java.util.Locale;
 import java.util.Objects;
 import java.util.UUID;
 import java.util.function.Function;
 
 @Service
 public class AttendanceService {
+
+    private static final String GUEST_UNIQUE_CONSTRAINT = "uq_guests_match_inviter_name";
 
     private final AttendanceRepository attendanceRepository;
     private final GuestRepository guestRepository;
@@ -71,7 +75,21 @@ public class AttendanceService {
                 command.inviterPlayerId(),
                 command.name()
         );
-        guestRepository.saveAndFlush(GuestEntity.from(guest));
+        try {
+            guestRepository.saveAndFlush(GuestEntity.from(guest));
+        } catch (DataIntegrityViolationException exception) {
+            if (isDuplicateGuestViolation(exception)) {
+                throw new DuplicateGuestException(
+                        command.matchId(),
+                        command.inviterPlayerId(),
+                        guest.name()
+                );
+            }
+            throw new AttendancePersistenceException(
+                    "Failed to persist attendance data",
+                    exception
+            );
+        }
         publishAfterCommit(() -> publisher.publishEvent(new GuestAddedEvent(
                 guest.id(),
                 guest.matchId(),
@@ -85,15 +103,17 @@ public class AttendanceService {
     public void removeGuest(UUID guestId) {
         Objects.requireNonNull(guestId, "guestId must not be null");
 
-        var entity = guestRepository.findById(guestId)
+        var guest = guestRepository.findById(guestId)
                 .orElseThrow(() -> new GuestNotFoundException(guestId));
-        var matchId = entity.getMatchId();
-        var match = requireMatchExists(matchId);
+        var matchId = guest.getMatchId();
+        var match = requireLockedMatchExists(matchId);
         if (match.status() == MatchStatus.CANCELLED) {
             throw new CannotRemoveGuestFromCancelledMatchException(matchId);
         }
-        guestRepository.deleteById(guestId);
-        guestRepository.flush();
+        var deleted = guestRepository.deleteByIdReturningCount(guestId);
+        if (deleted == 0) {
+            throw new GuestNotFoundException(guestId);
+        }
         publishAfterCommit(() -> publisher.publishEvent(new GuestRemovedEvent(guestId, matchId)));
     }
 
@@ -127,11 +147,27 @@ public class AttendanceService {
                 .orElseThrow(() -> new MatchNotFoundException(matchId));
     }
 
+    private Match requireLockedMatchExists(UUID matchId) {
+        return matchService.lockById(matchId)
+                .orElseThrow(() -> new MatchNotFoundException(matchId));
+    }
+
     private void requireOpenMatch(UUID matchId, Function<UUID, RuntimeException> cancelledFactory) {
-        var match = requireMatchExists(matchId);
+        var match = requireLockedMatchExists(matchId);
         if (match.status() == MatchStatus.CANCELLED) {
             throw cancelledFactory.apply(matchId);
         }
+    }
+
+    private static boolean isDuplicateGuestViolation(Throwable throwable) {
+        for (Throwable cause = throwable; cause != null; cause = cause.getCause()) {
+            var message = cause.getMessage();
+            if (message != null
+                    && message.toLowerCase(Locale.ROOT).contains(GUEST_UNIQUE_CONSTRAINT)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private void publishAfterCommit(Runnable action) {

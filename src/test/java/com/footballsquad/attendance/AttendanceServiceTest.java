@@ -6,18 +6,29 @@ import com.footballsquad.match.MatchNotFoundException;
 import com.footballsquad.match.MatchService;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.context.TestConfiguration;
+import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Import;
+import org.springframework.modulith.events.ApplicationModuleListener;
 import org.springframework.modulith.test.ApplicationModuleTest;
 import org.springframework.modulith.test.Scenario;
 
 import java.time.LocalDateTime;
+import java.util.List;
 import java.util.UUID;
+import java.util.concurrent.BlockingQueue;
+import java.util.concurrent.Callable;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.Executors;
+import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.TimeUnit;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 @ApplicationModuleTest(mode = ApplicationModuleTest.BootstrapMode.DIRECT_DEPENDENCIES)
-@Import(TestcontainersConfiguration.class)
+@Import({TestcontainersConfiguration.class, AttendanceServiceTest.EventCollectorConfiguration.class})
 class AttendanceServiceTest {
 
     @Autowired
@@ -25,6 +36,9 @@ class AttendanceServiceTest {
 
     @Autowired
     MatchService matchService;
+
+    @Autowired
+    GuestRemovedEventCollector guestRemovedEvents;
 
     private UUID createMatch() {
         return matchService.create(
@@ -133,6 +147,60 @@ class AttendanceServiceTest {
     }
 
     @Test
+    void shouldRejectDuplicateGuestForSameMatchInviterAndName() {
+        var matchId = createMatch();
+        var inviterPlayerId = UUID.randomUUID();
+        attendanceService.addGuest(new AddGuestCommand(matchId, inviterPlayerId, "Alex"));
+
+        assertThatThrownBy(() -> attendanceService.addGuest(
+                new AddGuestCommand(matchId, inviterPlayerId, "  Alex  ")))
+                .isInstanceOf(DuplicateGuestException.class)
+                .hasMessage("Guest 'Alex' already added by inviter " + inviterPlayerId
+                        + " for match " + matchId);
+
+        assertThat(attendanceService.findGuestsByMatchId(matchId)).hasSize(1);
+    }
+
+    @Test
+    void shouldAllowSameGuestNameForDifferentInviterAndDifferentNameForSameInviter() {
+        var matchId = createMatch();
+        var firstInviter = UUID.randomUUID();
+        var secondInviter = UUID.randomUUID();
+        attendanceService.addGuest(new AddGuestCommand(matchId, firstInviter, "Alex"));
+        attendanceService.addGuest(new AddGuestCommand(matchId, secondInviter, "Alex"));
+        assertThat(attendanceService.findGuestsByMatchId(matchId)).hasSize(2);
+
+        var otherMatchId = createMatch();
+        attendanceService.addGuest(new AddGuestCommand(otherMatchId, firstInviter, "Alex"));
+        attendanceService.addGuest(new AddGuestCommand(otherMatchId, firstInviter, "Sam"));
+        assertThat(attendanceService.findGuestsByMatchId(otherMatchId)).hasSize(2);
+    }
+
+    @Test
+    void shouldRejectAllWritesForCancelledMatch() {
+        var matchId = createMatch();
+        var playerId = UUID.randomUUID();
+        attendanceService.vote(new VoteCommand(matchId, playerId, AttendanceStatus.GOING));
+        var guest = attendanceService.addGuest(
+                new AddGuestCommand(matchId, playerId, "Alex"));
+        matchService.cancel(matchId, "not enough players");
+
+        assertThatThrownBy(() -> attendanceService.vote(
+                new VoteCommand(matchId, UUID.randomUUID(), AttendanceStatus.NOT_GOING)))
+                .isInstanceOf(CannotVoteOnCancelledMatchException.class)
+                .hasMessage("Cannot vote on cancelled match: " + matchId);
+        assertThatThrownBy(() -> attendanceService.addGuest(
+                new AddGuestCommand(matchId, playerId, "Sam")))
+                .isInstanceOf(CannotAddGuestToCancelledMatchException.class)
+                .hasMessage("Cannot add guest to cancelled match: " + matchId);
+        assertThatThrownBy(() -> attendanceService.removeGuest(guest.id()))
+                .isInstanceOf(CannotRemoveGuestFromCancelledMatchException.class)
+                .hasMessage("Cannot remove guest from cancelled match: " + matchId);
+
+        assertThat(attendanceService.findGuestsByMatchId(matchId)).hasSize(1);
+    }
+
+    @Test
     void shouldRejectAddGuestForUnknownMatch() {
         var command = new AddGuestCommand(UUID.randomUUID(), UUID.randomUUID(), "Alex");
 
@@ -196,6 +264,52 @@ class AttendanceServiceTest {
                 .hasMessage("Cannot remove guest from cancelled match: " + matchId);
 
         assertThat(attendanceService.findGuestsByMatchId(matchId)).hasSize(1);
+    }
+
+    @Test
+    void shouldRemoveGuestOnceUnderConcurrency() throws Exception {
+        var matchId = createMatch();
+        var guest = attendanceService.addGuest(
+                new AddGuestCommand(matchId, UUID.randomUUID(), "Alex"));
+        guestRemovedEvents.clear();
+        var bothReady = new CountDownLatch(2);
+        int successes = 0;
+        int notFound = 0;
+
+        try (var executor = Executors.newFixedThreadPool(2)) {
+            Callable<Void> removeTask = () -> {
+                bothReady.countDown();
+                if (!bothReady.await(5, TimeUnit.SECONDS)) {
+                    throw new IllegalStateException("Timed out waiting for concurrent guest removals");
+                }
+                attendanceService.removeGuest(guest.id());
+                return null;
+            };
+            var first = executor.submit(removeTask);
+            var second = executor.submit(removeTask);
+
+            for (var future : List.of(first, second)) {
+                try {
+                    future.get(10, TimeUnit.SECONDS);
+                    successes++;
+                } catch (ExecutionException exception) {
+                    assertThat(exception.getCause())
+                            .isInstanceOf(GuestNotFoundException.class)
+                            .hasMessage("Guest not found: " + guest.id());
+                    notFound++;
+                }
+            }
+        }
+
+        assertThat(successes).isEqualTo(1);
+        assertThat(notFound).isEqualTo(1);
+
+        var event = guestRemovedEvents.poll(5, TimeUnit.SECONDS);
+        assertThat(event).isNotNull();
+        assertThat(event.guestId()).isEqualTo(guest.id());
+        assertThat(event.matchId()).isEqualTo(matchId);
+        assertThat(guestRemovedEvents.poll(500, TimeUnit.MILLISECONDS)).isNull();
+        assertThat(attendanceService.findGuestsByMatchId(matchId)).isEmpty();
     }
 
     @Test
@@ -276,5 +390,32 @@ class AttendanceServiceTest {
         attendanceService.addGuest(new AddGuestCommand(matchId, UUID.randomUUID(), "Guest"));
 
         assertThat(attendanceService.countAttendees(matchId)).isEqualTo(3);
+    }
+
+    @TestConfiguration(proxyBeanMethods = false)
+    static class EventCollectorConfiguration {
+
+        @Bean
+        GuestRemovedEventCollector guestRemovedEventCollector() {
+            return new GuestRemovedEventCollector();
+        }
+    }
+
+    public static class GuestRemovedEventCollector {
+
+        private final BlockingQueue<GuestRemovedEvent> events = new LinkedBlockingQueue<>();
+
+        @ApplicationModuleListener
+        public void onGuestRemoved(GuestRemovedEvent event) {
+            events.offer(event);
+        }
+
+        public void clear() {
+            events.clear();
+        }
+
+        public GuestRemovedEvent poll(long timeout, TimeUnit unit) throws InterruptedException {
+            return events.poll(timeout, unit);
+        }
     }
 }

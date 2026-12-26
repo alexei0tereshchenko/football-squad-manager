@@ -3,6 +3,7 @@ package com.footballsquad.attendance;
 import com.footballsquad.TestcontainersConfiguration;
 import com.footballsquad.match.CreateMatchCommand;
 import com.footballsquad.match.MatchService;
+import com.footballsquad.match.MatchStatus;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.TestConfiguration;
@@ -18,6 +19,7 @@ import java.util.UUID;
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.Callable;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Executors;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
@@ -40,6 +42,7 @@ class AttendanceConcurrencyTest {
 
     @Test
     void shouldHandleConcurrentVotesForSameMatchAndPlayer() throws Exception {
+        eventCollector.clear();
         var matchId = matchService.create(
                 new CreateMatchCommand(LocalDateTime.now().plusDays(1), "Pitch 1", 10)).id();
         var playerId = UUID.randomUUID();
@@ -75,6 +78,69 @@ class AttendanceConcurrencyTest {
             assertThat(event.playerId()).isEqualTo(playerId);
             assertThat(event.status()).isIn(AttendanceStatus.GOING, AttendanceStatus.NOT_GOING);
         });
+    }
+
+    @Test
+    void shouldSerializeVoteAndCancelWithoutVotingOnCancelledMatch() throws Exception {
+        // With PESSIMISTIC_WRITE on the match row, vote and cancel serialize per match.
+        // The outcome depends on who acquires the lock first; the invariant is that no
+        // vote lands on an already-cancelled match.
+        eventCollector.clear();
+        var matchId = matchService.create(
+                new CreateMatchCommand(LocalDateTime.now().plusDays(1), "Pitch 1", 10)).id();
+        var playerId = UUID.randomUUID();
+        var bothReady = new CountDownLatch(2);
+
+        Attendance voteResult = null;
+        Throwable voteFailure = null;
+        try (var executor = Executors.newFixedThreadPool(2)) {
+            var vote = executor.submit(() -> {
+                bothReady.countDown();
+                if (!bothReady.await(5, TimeUnit.SECONDS)) {
+                    throw new IllegalStateException("Timed out waiting for vote and cancel");
+                }
+                return attendanceService.vote(
+                        new VoteCommand(matchId, playerId, AttendanceStatus.GOING));
+            });
+            var cancel = executor.submit(() -> {
+                bothReady.countDown();
+                if (!bothReady.await(5, TimeUnit.SECONDS)) {
+                    throw new IllegalStateException("Timed out waiting for vote and cancel");
+                }
+                matchService.cancel(matchId, "reason");
+                return null;
+            });
+
+            try {
+                voteResult = vote.get(10, TimeUnit.SECONDS);
+            } catch (ExecutionException exception) {
+                voteFailure = exception.getCause();
+            }
+            assertThatCode(() -> cancel.get(10, TimeUnit.SECONDS))
+                    .doesNotThrowAnyException();
+        }
+
+        var match = matchService.findById(matchId).orElseThrow();
+        assertThat(match.status()).isEqualTo(MatchStatus.CANCELLED);
+
+        if (voteFailure != null) {
+            assertThat(voteFailure)
+                    .isInstanceOf(CannotVoteOnCancelledMatchException.class)
+                    .hasMessage("Cannot vote on cancelled match: " + matchId);
+            assertThat(attendanceService.findByMatchId(matchId)).isEmpty();
+        } else {
+            assertThat(voteResult).isNotNull();
+            var attendances = attendanceService.findByMatchId(matchId);
+            assertThat(attendances).hasSize(1);
+            assertThat(attendances.get(0).id()).isEqualTo(voteResult.id());
+            assertThat(attendances.get(0).status()).isEqualTo(AttendanceStatus.GOING);
+            var event = eventCollector.poll(5, TimeUnit.SECONDS);
+            assertThat(event).isNotNull();
+            assertThat(event.attendanceId()).isEqualTo(voteResult.id());
+            assertThat(event.matchId()).isEqualTo(matchId);
+            assertThat(event.playerId()).isEqualTo(playerId);
+            assertThat(event.status()).isEqualTo(AttendanceStatus.GOING);
+        }
     }
 
     private Callable<Attendance> voteTask(
@@ -121,6 +187,10 @@ class AttendanceConcurrencyTest {
         @ApplicationModuleListener
         public void onAttendanceChanged(AttendanceChangedEvent event) {
             events.offer(event);
+        }
+
+        public void clear() {
+            events.clear();
         }
 
         public AttendanceChangedEvent poll(long timeout, TimeUnit unit) throws InterruptedException {

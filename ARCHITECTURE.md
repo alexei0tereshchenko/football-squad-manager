@@ -83,6 +83,8 @@ com.footballsquad
 │   ├── CannotVoteOnCancelledMatchException.java
 │   ├── CannotAddGuestToCancelledMatchException.java
 │   ├── CannotRemoveGuestFromCancelledMatchException.java
+│   ├── DuplicateGuestException.java
+│   ├── AttendancePersistenceException.java
 │   ├── GuestNotFoundException.java
 │   └── internal/
 │       ├── AttendanceEntity.java
@@ -146,6 +148,9 @@ details out of the public module API.
 - `MatchStatus` currently has `SCHEDULED` and `CANCELLED`; `FINISHED` will be added when rating exists.
 - Cancel is idempotent at the service level; domain `cancel` on an already cancelled match throws
   `IllegalStateException`.
+- `MatchService.lockById` acquires a pessimistic write lock on the match row; `cancel` also locks the
+  row before transitioning. Attendance write paths use `lockById` so concurrent cancellations and
+  attendance writes serialize on the match row until commit. `findById` remains unlocked/read-only.
 
 Attendance rules:
 
@@ -154,14 +159,25 @@ Attendance rules:
 - `vote` is a single DB upsert (`INSERT ... ON CONFLICT (match_id, player_id) DO UPDATE`) — no
   read-then-write; events are published after commit.
 - Guests belong to a match, have an `inviterPlayerId` and a name, are not rated and do not vote.
+- Write methods of `attendance` (`vote`, `addGuest`, `removeGuest`) acquire a pessimistic write lock
+  on the match row via `MatchService.lockById(...)`. `MatchService.cancel` acquires the same lock, so
+  cancellation and attendance mutations serialize per match. Reads do not lock.
+- Guests are unique per `(match_id, inviter_player_id, name)`: duplicate submissions by the same
+  inviter return `DuplicateGuestException`. `attendances.match_id` and `guests.match_id` have FK
+  constraints to `matches(id)` ON DELETE CASCADE. Player references (`player_id`,
+  `inviter_player_id`) have no FK constraints and are not validated by `attendance` by design.
 - Read methods of attendance (`findByMatchId`, `findGuestsByMatchId`, `countAttendees`) throw
   `MatchNotFoundException` for unknown `matchId`, consistent with write methods. Reads are allowed on
   cancelled matches.
 - Cancelled matches are immutable for attendance: `vote`, `addGuest`, and `removeGuest` all reject
   cancelled matches (`CannotVoteOnCancelledMatchException`,
   `CannotAddGuestToCancelledMatchException`, `CannotRemoveGuestFromCancelledMatchException`).
+- `removeGuest` uses count-based delete; concurrent removal produces one success and one
+  `GuestNotFoundException`; only the successful removal publishes `GuestRemovedEvent`.
 - `countAttendees` counts `GOING` attendance rows plus guests for the match via repository count
   queries.
+- Unexpected persistence integrity violations in `attendance` are translated to
+  `AttendancePersistenceException`, never leaked as raw `DataIntegrityViolationException`.
 - `attendance` depends only on the public `match` API (`MatchService`, `MatchStatus`,
   `MatchNotFoundException`), never on `player` or `telegram`, and never references `match.internal`.
 
