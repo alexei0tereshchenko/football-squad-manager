@@ -15,6 +15,7 @@ import org.telegram.telegrambots.meta.api.objects.Update;
 import org.telegram.telegrambots.meta.api.objects.User;
 import org.telegram.telegrambots.meta.api.objects.chat.Chat;
 import org.telegram.telegrambots.meta.api.objects.message.Message;
+import org.telegram.telegrambots.meta.api.objects.replykeyboard.ForceReplyKeyboard;
 
 import java.io.IOException;
 import java.util.ArrayList;
@@ -195,6 +196,7 @@ class TelegramBotTest {
         bot.onUpdateReceived(textUpdate("/cancel", 123L, 42L));
 
         verify(wizard).cancel(42L, 123L, bot);
+        verify(wizard, never()).cancelSilently(42L, 123L, bot);
         verifyNoInteractions(commandHandler);
         assertThat(bot.sentMessages()).isEmpty();
     }
@@ -206,6 +208,7 @@ class TelegramBotTest {
         bot.onUpdateReceived(textUpdate("/cancel@test_bot", 123L, 42L));
 
         verify(wizard).cancel(42L, 123L, bot);
+        verify(wizard, never()).cancelSilently(42L, 123L, bot);
         verifyNoInteractions(commandHandler);
         assertThat(bot.sentMessages()).isEmpty();
     }
@@ -226,8 +229,24 @@ class TelegramBotTest {
 
         bot.onUpdateReceived(textUpdate("/create_match@TEST_BOT", 123L, 42L));
 
-        verify(wizard).start(42L, 123L, bot);
+        verify(wizard).cancelSilently(42L, 123L, bot);
+        verify(wizard).start(42L, 123L, 1, bot);
         verifyNoInteractions(commandHandler);
+    }
+
+    @Test
+    void onUpdateReceivedCancelsActiveWizardBeforeOneShotCreateMatch() {
+        var text = "/create_match 2026-12-31T20:00 \"Pitch 1\" 10";
+        when(commandHandler.handle(text, 123L)).thenReturn(Optional.of("created"));
+        var bot = new CapturingTelegramBot(commandHandler, wizard);
+
+        bot.onUpdateReceived(textUpdate(text, 123L, 42L));
+
+        verify(wizard).cancelSilently(42L, 123L, bot);
+        verify(wizard, never()).start(42L, 123L, 1, bot);
+        verify(wizard, never()).cancel(42L, 123L, bot);
+        verify(commandHandler).handle(text, 123L);
+        assertThat(bot.sentMessages()).extracting(SendMessage::getText).containsExactly("created");
     }
 
     @Test
@@ -238,9 +257,22 @@ class TelegramBotTest {
 
         bot.onUpdateReceived(textUpdate(text, 123L, 42L));
 
+        verify(wizard).cancelSilently(42L, 123L, bot);
+        verify(wizard, never()).start(42L, 123L, 1, bot);
         verify(commandHandler).handle(text, 123L);
-        verifyNoInteractions(wizard);
         assertThat(bot.sentMessages()).extracting(SendMessage::getText).containsExactly("created");
+    }
+
+    @Test
+    void onUpdateReceivedCancelsActiveWizardBeforeStartCommand() {
+        when(commandHandler.handle("/start", 123L)).thenReturn(Optional.of("welcome"));
+        var bot = new CapturingTelegramBot(commandHandler, wizard);
+
+        bot.onUpdateReceived(textUpdate("/start", 123L, 42L));
+
+        verify(wizard).cancelSilently(42L, 123L, bot);
+        verify(commandHandler).handle("/start", 123L);
+        assertThat(bot.sentMessages()).extracting(SendMessage::getText).containsExactly("welcome");
     }
 
     @Test
@@ -251,8 +283,9 @@ class TelegramBotTest {
 
         bot.onUpdateReceived(textUpdate(text, 123L, 42L));
 
+        verify(wizard).cancelSilently(42L, 123L, bot);
+        verify(wizard, never()).start(42L, 123L, 1, bot);
         verify(commandHandler).handle(text, 123L);
-        verifyNoInteractions(wizard);
         assertThat(bot.sentMessages()).extracting(SendMessage::getText).containsExactly("created");
     }
 
@@ -262,7 +295,8 @@ class TelegramBotTest {
 
         bot.onUpdateReceived(textUpdate("/create_match", 123L, 42L));
 
-        verify(wizard).start(42L, 123L, bot);
+        verify(wizard).cancelSilently(42L, 123L, bot);
+        verify(wizard).start(42L, 123L, 1, bot);
         verifyNoInteractions(commandHandler);
     }
 
@@ -274,6 +308,37 @@ class TelegramBotTest {
 
         verify(wizard).handleText(42L, 123L, "Поле 1", bot);
         verifyNoInteractions(commandHandler);
+    }
+
+    @Test
+    void onUpdateReceivedIgnoresMessagesWithoutUser() {
+        var bot = new CapturingTelegramBot(commandHandler, wizard);
+
+        bot.onUpdateReceived(textUpdate("/start", 123L, null));
+        bot.onUpdateReceived(textUpdate("/cancel", 123L, null));
+        bot.onUpdateReceived(textUpdate("/create_match", 123L, null));
+        bot.onUpdateReceived(textUpdate(
+                "/create_match 2026-12-31T20:00 \"Pitch 1\" 10", 123L, null));
+        bot.onUpdateReceived(textUpdate("Поле 1", 123L, null));
+
+        verifyNoInteractions(commandHandler, wizard);
+        assertThat(bot.sentMessages()).isEmpty();
+    }
+
+    @Test
+    void sendForceReplyBuildsSelectiveForceReplyTargetingSourceMessage() {
+        var bot = new CapturingTelegramBot(commandHandler, wizard);
+
+        var messageId = bot.sendForceReply(123L, "reply here", 42);
+
+        assertThat(messageId).isEqualTo(1);
+        assertThat(bot.sentMessages()).hasSize(1);
+        var sent = bot.sentMessages().get(0);
+        assertThat(sent.getChatId()).isEqualTo("123");
+        assertThat(sent.getText()).isEqualTo("reply here");
+        assertThat(sent.getReplyToMessageId()).isEqualTo(42);
+        assertThat(sent.getReplyMarkup()).isInstanceOf(ForceReplyKeyboard.class);
+        assertThat(((ForceReplyKeyboard) sent.getReplyMarkup()).getSelective()).isTrue();
     }
 
     @Test
@@ -390,7 +455,7 @@ class TelegramBotTest {
     }
 
     private static Update textUpdate(String text, long chatId) {
-        return textUpdate(text, chatId, null);
+        return textUpdate(text, chatId, 42L);
     }
 
     private static Update textUpdate(String text, long chatId, Long userId) {

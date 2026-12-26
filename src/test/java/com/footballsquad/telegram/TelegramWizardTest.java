@@ -13,7 +13,6 @@ import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.context.support.ResourceBundleMessageSource;
-import org.telegram.telegrambots.meta.api.objects.replykeyboard.ForceReplyKeyboard;
 import org.telegram.telegrambots.meta.api.objects.replykeyboard.InlineKeyboardMarkup;
 import org.telegram.telegrambots.meta.api.objects.replykeyboard.ReplyKeyboard;
 import org.telegram.telegrambots.meta.api.objects.replykeyboard.buttons.InlineKeyboardButton;
@@ -31,6 +30,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.IntStream;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -43,6 +43,7 @@ import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
@@ -54,6 +55,7 @@ class TelegramWizardTest {
 
     private static final long USER_ID = 42L;
     private static final long CHAT_ID = -100123L;
+    private static final int SOURCE_MESSAGE_ID = 42;
     private static final int PROMPT_MESSAGE_ID = 10;
     private static final int LOCATION_FORCE_REPLY_ID = 11;
     private static final int MAX_PLAYERS_FORCE_REPLY_ID = 12;
@@ -80,7 +82,7 @@ class TelegramWizardTest {
         stubMessageIds();
         var today = LocalDate.now();
 
-        wizard.start(USER_ID, CHAT_ID, sender);
+        wizard.start(USER_ID, CHAT_ID, SOURCE_MESSAGE_ID, sender);
 
         var markupCaptor = ArgumentCaptor.forClass(ReplyKeyboard.class);
         verify(sender).sendMessage(eq(CHAT_ID), eq(msg("wizard.date.prompt")), markupCaptor.capture());
@@ -99,7 +101,7 @@ class TelegramWizardTest {
     void shouldShowTimeKeyboardAfterDateCallback() {
         stubMessageIds();
         var today = LocalDate.now();
-        wizard.start(USER_ID, CHAT_ID, sender);
+        wizard.start(USER_ID, CHAT_ID, SOURCE_MESSAGE_ID, sender);
 
         wizard.handleCallback(USER_ID, CHAT_ID, "wizard:date:" + today, sender);
 
@@ -126,11 +128,8 @@ class TelegramWizardTest {
 
         verify(sender).editMessageText(
                 eq(CHAT_ID), eq(PROMPT_MESSAGE_ID), eq(msg("wizard.location.prompt")), isNull());
-        var markupCaptor = ArgumentCaptor.forClass(ReplyKeyboard.class);
-        verify(sender).sendMessage(
-                eq(CHAT_ID), eq(msg("wizard.location.force_reply")), markupCaptor.capture());
-        assertThat(markupCaptor.getValue()).isInstanceOf(ForceReplyKeyboard.class);
-        assertThat(((ForceReplyKeyboard) markupCaptor.getValue()).getSelective()).isTrue();
+        verify(sender).sendForceReply(
+                CHAT_ID, msg("wizard.location.force_reply"), SOURCE_MESSAGE_ID);
     }
 
     @Test
@@ -143,10 +142,8 @@ class TelegramWizardTest {
         verify(sender).deleteMessage(CHAT_ID, LOCATION_FORCE_REPLY_ID);
         verify(sender).editMessageText(
                 eq(CHAT_ID), eq(PROMPT_MESSAGE_ID), eq(msg("wizard.max_players.prompt")), isNull());
-        var markupCaptor = ArgumentCaptor.forClass(ReplyKeyboard.class);
-        verify(sender).sendMessage(
-                eq(CHAT_ID), eq(msg("wizard.max_players.force_reply")), markupCaptor.capture());
-        assertThat(markupCaptor.getValue()).isInstanceOf(ForceReplyKeyboard.class);
+        verify(sender).sendForceReply(
+                CHAT_ID, msg("wizard.max_players.force_reply"), SOURCE_MESSAGE_ID);
     }
 
     @Test
@@ -355,7 +352,7 @@ class TelegramWizardTest {
                     () -> wizard.handleCallback(USER_ID, CHAT_ID, "wizard:confirm", sender));
             assertThat(createEntered.await(5, TimeUnit.SECONDS)).isTrue();
 
-            wizard.start(USER_ID, CHAT_ID, sender);
+            wizard.start(USER_ID, CHAT_ID, SOURCE_MESSAGE_ID, sender);
 
             verify(sender).sendMessage(
                     eq(CHAT_ID), eq(msg("wizard.confirm_in_progress")), isNull());
@@ -391,7 +388,7 @@ class TelegramWizardTest {
                 .when(sender)
                 .editMessageText(CHAT_ID, PROMPT_MESSAGE_ID, msg("wizard.cancelled"), null);
 
-        assertThatCode(() -> wizard.start(USER_ID, CHAT_ID, sender))
+        assertThatCode(() -> wizard.start(USER_ID, CHAT_ID, SOURCE_MESSAGE_ID, sender))
                 .doesNotThrowAnyException();
 
         verify(sender).editMessageText(
@@ -525,18 +522,18 @@ class TelegramWizardTest {
             executor.shutdownNow();
         }
 
-        verify(sender).sendMessage(
-                eq(CHAT_ID), eq(msg("wizard.location.force_reply")), any(ReplyKeyboard.class));
+        verify(sender).sendForceReply(
+                CHAT_ID, msg("wizard.location.force_reply"), SOURCE_MESSAGE_ID);
         verify(sender).editMessageText(
                 eq(CHAT_ID), eq(PROMPT_MESSAGE_ID), eq(msg("wizard.location.prompt")), isNull());
-        verify(sender, never()).sendMessage(
-                eq(CHAT_ID), eq(msg("wizard.max_players.force_reply")), any(ReplyKeyboard.class));
+        verify(sender, never()).sendForceReply(
+                eq(CHAT_ID), eq(msg("wizard.max_players.force_reply")), any());
         clearInvocations(sender);
 
         wizard.handleText(USER_ID, CHAT_ID, "Поле 1", sender);
 
-        verify(sender).sendMessage(
-                eq(CHAT_ID), eq(msg("wizard.max_players.force_reply")), any(ReplyKeyboard.class));
+        verify(sender).sendForceReply(
+                CHAT_ID, msg("wizard.max_players.force_reply"), SOURCE_MESSAGE_ID);
         verify(sender).deleteMessage(CHAT_ID, LOCATION_FORCE_REPLY_ID);
         clearInvocations(sender);
 
@@ -572,10 +569,8 @@ class TelegramWizardTest {
 
         wizard.handleText(USER_ID, CHAT_ID, "   ", sender);
 
-        var markupCaptor = ArgumentCaptor.forClass(ReplyKeyboard.class);
-        verify(sender).sendMessage(
-                eq(CHAT_ID), eq(msg("wizard.invalid_location")), markupCaptor.capture());
-        assertThat(markupCaptor.getValue()).isInstanceOf(ForceReplyKeyboard.class);
+        verify(sender).sendForceReply(
+                CHAT_ID, msg("wizard.invalid_location"), SOURCE_MESSAGE_ID);
         verify(sender, never()).editMessageText(
                 eq(CHAT_ID), eq(PROMPT_MESSAGE_ID), eq(msg("wizard.max_players.prompt")), isNull());
 
@@ -624,11 +619,8 @@ class TelegramWizardTest {
             wizard.handleText(USER_ID, CHAT_ID, invalid, sender);
         }
 
-        var markupCaptor = ArgumentCaptor.forClass(ReplyKeyboard.class);
-        verify(sender, times(3)).sendMessage(
-                eq(CHAT_ID), eq(msg("wizard.invalid_max_players")), markupCaptor.capture());
-        assertThat(markupCaptor.getAllValues())
-                .allSatisfy(markup -> assertThat(markup).isInstanceOf(ForceReplyKeyboard.class));
+        verify(sender, times(3)).sendForceReply(
+                CHAT_ID, msg("wizard.invalid_max_players"), SOURCE_MESSAGE_ID);
         verify(sender, never()).editMessageText(
                 eq(CHAT_ID),
                 eq(PROMPT_MESSAGE_ID),
@@ -639,7 +631,7 @@ class TelegramWizardTest {
     @Test
     void shouldIgnoreDateCallbackInThePast() throws Exception {
         stubMessageIds();
-        wizard.start(USER_ID, CHAT_ID, sender);
+        wizard.start(USER_ID, CHAT_ID, SOURCE_MESSAGE_ID, sender);
         clearInvocations(sender);
 
         wizard.handleCallback(
@@ -654,7 +646,7 @@ class TelegramWizardTest {
     @Test
     void shouldIgnoreDateCallbackBeyondAllowedRange() throws Exception {
         stubMessageIds();
-        wizard.start(USER_ID, CHAT_ID, sender);
+        wizard.start(USER_ID, CHAT_ID, SOURCE_MESSAGE_ID, sender);
         clearInvocations(sender);
 
         wizard.handleCallback(
@@ -683,7 +675,7 @@ class TelegramWizardTest {
     @Test
     void shouldIgnoreMalformedDateCallback() throws Exception {
         stubMessageIds();
-        wizard.start(USER_ID, CHAT_ID, sender);
+        wizard.start(USER_ID, CHAT_ID, SOURCE_MESSAGE_ID, sender);
         clearInvocations(sender);
 
         assertThatCode(() -> wizard.handleCallback(
@@ -715,7 +707,7 @@ class TelegramWizardTest {
     @Test
     void shouldIgnoreTimeCallbackBeforeDateStep() {
         stubMessageIds();
-        wizard.start(USER_ID, CHAT_ID, sender);
+        wizard.start(USER_ID, CHAT_ID, SOURCE_MESSAGE_ID, sender);
         clearInvocations(sender);
 
         wizard.handleCallback(USER_ID, CHAT_ID, "wizard:time:20:00", sender);
@@ -758,7 +750,7 @@ class TelegramWizardTest {
     @Test
     void shouldIgnoreConfirmCallbackBeforeDateStep() {
         stubMessageIds();
-        wizard.start(USER_ID, CHAT_ID, sender);
+        wizard.start(USER_ID, CHAT_ID, SOURCE_MESSAGE_ID, sender);
         clearInvocations(sender);
 
         wizard.handleCallback(USER_ID, CHAT_ID, "wizard:confirm", sender);
@@ -792,7 +784,7 @@ class TelegramWizardTest {
     @Test
     void shouldIsolateDraftsByChatAndUser() {
         when(sender.sendMessage(eq(1L), anyString(), any(ReplyKeyboard.class))).thenReturn(10);
-        wizard.start(2L, 1L, sender);
+        wizard.start(2L, 1L, SOURCE_MESSAGE_ID, sender);
         clearInvocations(sender);
 
         wizard.handleText(2L, 3L, "Поле 1", sender);
@@ -808,13 +800,53 @@ class TelegramWizardTest {
         advanceToLocationStep();
         clearInvocations(sender);
 
-        wizard.start(USER_ID, CHAT_ID, sender);
+        wizard.start(USER_ID, CHAT_ID, SOURCE_MESSAGE_ID, sender);
 
         verify(sender).editMessageText(
                 CHAT_ID, PROMPT_MESSAGE_ID, msg("wizard.cancelled"), null);
         verify(sender).deleteMessage(CHAT_ID, LOCATION_FORCE_REPLY_ID);
         verify(sender).sendMessage(
                 eq(CHAT_ID), eq(msg("wizard.date.prompt")), any(ReplyKeyboard.class));
+    }
+
+    @Test
+    void shouldSerializeConcurrentStartsForSameKey() throws Exception {
+        var firstSendEntered = new CountDownLatch(1);
+        var releaseFirstSend = new CountDownLatch(1);
+        var sendCount = new AtomicInteger();
+        when(sender.sendMessage(
+                eq(CHAT_ID), eq(msg("wizard.date.prompt")), any(ReplyKeyboard.class)))
+                .thenAnswer(invocation -> {
+                    var call = sendCount.incrementAndGet();
+                    if (call == 1) {
+                        firstSendEntered.countDown();
+                        if (!releaseFirstSend.await(5, TimeUnit.SECONDS)) {
+                            throw new IllegalStateException("timed out waiting to release first start");
+                        }
+                        return PROMPT_MESSAGE_ID;
+                    }
+                    return 13;
+                });
+
+        var executor = Executors.newFixedThreadPool(2);
+        try {
+            var first = executor.submit(
+                    () -> wizard.start(USER_ID, CHAT_ID, SOURCE_MESSAGE_ID, sender));
+            assertThat(firstSendEntered.await(5, TimeUnit.SECONDS)).isTrue();
+            var second = executor.submit(
+                    () -> wizard.start(USER_ID, CHAT_ID, SOURCE_MESSAGE_ID, sender));
+            releaseFirstSend.countDown();
+            first.get(5, TimeUnit.SECONDS);
+            second.get(5, TimeUnit.SECONDS);
+        } finally {
+            releaseFirstSend.countDown();
+            executor.shutdownNow();
+        }
+
+        assertThat(draftCount()).isEqualTo(1);
+        assertThat(getDraftField(activeDraft(), "messageId")).isIn(PROMPT_MESSAGE_ID, 13);
+        verify(sender).editMessageText(
+                CHAT_ID, PROMPT_MESSAGE_ID, msg("wizard.cancelled"), null);
     }
 
     @Test
@@ -826,15 +858,15 @@ class TelegramWizardTest {
         wizard.handleText(USER_ID, CHAT_ID, "   ", sender);
 
         verify(sender).deleteMessage(CHAT_ID, LOCATION_FORCE_REPLY_ID);
-        verify(sender).sendMessage(
-                eq(CHAT_ID), eq(msg("wizard.invalid_location")), any(ReplyKeyboard.class));
+        verify(sender).sendForceReply(
+                CHAT_ID, msg("wizard.invalid_location"), SOURCE_MESSAGE_ID);
 
         clearInvocations(sender);
         wizard.handleText(USER_ID, CHAT_ID, "", sender);
 
         verify(sender).deleteMessage(CHAT_ID, MAX_PLAYERS_FORCE_REPLY_ID);
-        verify(sender).sendMessage(
-                eq(CHAT_ID), eq(msg("wizard.invalid_location")), any(ReplyKeyboard.class));
+        verify(sender).sendForceReply(
+                CHAT_ID, msg("wizard.invalid_location"), SOURCE_MESSAGE_ID);
     }
 
     @Test
@@ -842,6 +874,29 @@ class TelegramWizardTest {
         wizard.cancel(USER_ID, CHAT_ID, sender);
 
         verify(sender).sendMessage(eq(CHAT_ID), eq(msg("wizard.not_active")), isNull());
+    }
+
+    @Test
+    void shouldCancelSilentlyWithoutMessageWhenNoDraft() {
+        wizard.cancelSilently(USER_ID, CHAT_ID, sender);
+
+        verifyNoInteractions(sender);
+    }
+
+    @Test
+    void shouldCancelSilentlyAndCleanUpActiveDraft() throws Exception {
+        stubMessageIds();
+        advanceToLocationStep();
+        clearInvocations(sender);
+
+        wizard.cancelSilently(USER_ID, CHAT_ID, sender);
+
+        verify(sender).editMessageText(
+                CHAT_ID, PROMPT_MESSAGE_ID, msg("wizard.cancelled"), null);
+        verify(sender).deleteMessage(CHAT_ID, LOCATION_FORCE_REPLY_ID);
+        verify(sender, never()).sendMessage(
+                eq(CHAT_ID), eq(msg("wizard.not_active")), any());
+        assertThat(draftCount()).isZero();
     }
 
     @Test
@@ -874,7 +929,7 @@ class TelegramWizardTest {
                 Instant.now().minus(Duration.ofMinutes(31)));
         clearInvocations(sender);
 
-        wizard.start(USER_ID, CHAT_ID, sender);
+        wizard.start(USER_ID, CHAT_ID, SOURCE_MESSAGE_ID, sender);
 
         verify(sender).editMessageText(
                 CHAT_ID, PROMPT_MESSAGE_ID, msg("wizard.cancelled"), null);
@@ -893,7 +948,7 @@ class TelegramWizardTest {
     @Test
     void shouldIgnoreUnknownCallbackData() {
         stubMessageIds();
-        wizard.start(USER_ID, CHAT_ID, sender);
+        wizard.start(USER_ID, CHAT_ID, SOURCE_MESSAGE_ID, sender);
         clearInvocations(sender);
 
         assertThatCode(() -> wizard.handleCallback(USER_ID, CHAT_ID, "wizard:unknown", sender))
@@ -1001,15 +1056,15 @@ class TelegramWizardTest {
         verify(sender).deleteMessage(CHAT_ID, LOCATION_FORCE_REPLY_ID);
         verify(sender, never()).editMessageText(
                 eq(CHAT_ID), eq(PROMPT_MESSAGE_ID), eq(msg("wizard.max_players.prompt")), isNull());
-        verify(sender, never()).sendMessage(
-                eq(CHAT_ID), eq(msg("wizard.max_players.force_reply")), any(ReplyKeyboard.class));
+        verify(sender, never()).sendForceReply(
+                eq(CHAT_ID), eq(msg("wizard.max_players.force_reply")), any());
         assertThat(draftCount()).isZero();
     }
 
     @Test
     void shouldIgnoreTextWhileWaitingForDate() throws Exception {
         stubMessageIds();
-        wizard.start(USER_ID, CHAT_ID, sender);
+        wizard.start(USER_ID, CHAT_ID, SOURCE_MESSAGE_ID, sender);
         clearInvocations(sender);
 
         wizard.handleText(USER_ID, CHAT_ID, "Поле 1", sender);
@@ -1058,14 +1113,14 @@ class TelegramWizardTest {
         clearInvocations(sender);
         doThrow(new RuntimeException("send failed"))
                 .when(sender)
-                .sendMessage(
-                        eq(CHAT_ID), eq(msg("wizard.location.force_reply")), any(ReplyKeyboard.class));
+                .sendForceReply(
+                        eq(CHAT_ID), eq(msg("wizard.location.force_reply")), eq(SOURCE_MESSAGE_ID));
 
         assertThatCode(() -> wizard.handleCallback(USER_ID, CHAT_ID, "wizard:time:20:00", sender))
                 .doesNotThrowAnyException();
 
-        verify(sender).sendMessage(
-                eq(CHAT_ID), eq(msg("wizard.location.force_reply")), any(ReplyKeyboard.class));
+        verify(sender).sendForceReply(
+                CHAT_ID, msg("wizard.location.force_reply"), SOURCE_MESSAGE_ID);
         verify(sender, never()).editMessageText(
                 eq(CHAT_ID), eq(PROMPT_MESSAGE_ID), eq(msg("wizard.location.prompt")), isNull());
         assertThat(getDraftField(draft, "step").toString()).isEqualTo("WAITING_TIME");
@@ -1086,8 +1141,8 @@ class TelegramWizardTest {
         assertThatCode(() -> wizard.handleCallback(USER_ID, CHAT_ID, "wizard:time:20:00", sender))
                 .doesNotThrowAnyException();
 
-        verify(sender).sendMessage(
-                eq(CHAT_ID), eq(msg("wizard.location.force_reply")), any(ReplyKeyboard.class));
+        verify(sender).sendForceReply(
+                CHAT_ID, msg("wizard.location.force_reply"), SOURCE_MESSAGE_ID);
         verify(sender).editMessageText(
                 CHAT_ID, PROMPT_MESSAGE_ID, msg("wizard.location.prompt"), null);
         verify(sender).deleteMessage(CHAT_ID, LOCATION_FORCE_REPLY_ID);
@@ -1104,18 +1159,18 @@ class TelegramWizardTest {
         clearInvocations(sender);
         doThrow(new RuntimeException("send failed"))
                 .when(sender)
-                .sendMessage(
+                .sendForceReply(
                         eq(CHAT_ID),
                         eq(msg("wizard.max_players.force_reply")),
-                        any(ReplyKeyboard.class));
+                        eq(SOURCE_MESSAGE_ID));
 
         assertThatCode(() -> wizard.handleText(USER_ID, CHAT_ID, "Поле 1", sender))
                 .doesNotThrowAnyException();
 
-        verify(sender).sendMessage(
-                eq(CHAT_ID),
-                eq(msg("wizard.max_players.force_reply")),
-                any(ReplyKeyboard.class));
+        verify(sender).sendForceReply(
+                CHAT_ID,
+                msg("wizard.max_players.force_reply"),
+                SOURCE_MESSAGE_ID);
         verify(sender, never()).editMessageText(
                 eq(CHAT_ID), eq(PROMPT_MESSAGE_ID), eq(msg("wizard.max_players.prompt")), isNull());
         verify(sender, never()).deleteMessage(CHAT_ID, LOCATION_FORCE_REPLY_ID);
@@ -1137,10 +1192,10 @@ class TelegramWizardTest {
         assertThatCode(() -> wizard.handleText(USER_ID, CHAT_ID, "Поле 1", sender))
                 .doesNotThrowAnyException();
 
-        verify(sender).sendMessage(
-                eq(CHAT_ID),
-                eq(msg("wizard.max_players.force_reply")),
-                any(ReplyKeyboard.class));
+        verify(sender).sendForceReply(
+                CHAT_ID,
+                msg("wizard.max_players.force_reply"),
+                SOURCE_MESSAGE_ID);
         verify(sender).deleteMessage(CHAT_ID, MAX_PLAYERS_FORCE_REPLY_ID);
         verify(sender, never()).deleteMessage(CHAT_ID, LOCATION_FORCE_REPLY_ID);
         assertThat(getDraftField(draft, "step").toString()).isEqualTo("WAITING_LOCATION");
@@ -1184,13 +1239,13 @@ class TelegramWizardTest {
         clearInvocations(sender);
         doThrow(new RuntimeException("send failed"))
                 .when(sender)
-                .sendMessage(eq(CHAT_ID), eq(msg("wizard.invalid_location")), any(ReplyKeyboard.class));
+                .sendForceReply(CHAT_ID, msg("wizard.invalid_location"), SOURCE_MESSAGE_ID);
 
         assertThatCode(() -> wizard.handleText(USER_ID, CHAT_ID, "   ", sender))
                 .doesNotThrowAnyException();
 
-        verify(sender).sendMessage(
-                eq(CHAT_ID), eq(msg("wizard.invalid_location")), any(ReplyKeyboard.class));
+        verify(sender).sendForceReply(
+                CHAT_ID, msg("wizard.invalid_location"), SOURCE_MESSAGE_ID);
         verify(sender, never()).deleteMessage(CHAT_ID, LOCATION_FORCE_REPLY_ID);
         verify(sender, never()).editMessageText(
                 eq(CHAT_ID), eq(PROMPT_MESSAGE_ID), eq(msg("wizard.max_players.prompt")), isNull());
@@ -1206,14 +1261,14 @@ class TelegramWizardTest {
         clearInvocations(sender);
         doThrow(new RuntimeException("send failed"))
                 .when(sender)
-                .sendMessage(
-                        eq(CHAT_ID), eq(msg("wizard.invalid_max_players")), any(ReplyKeyboard.class));
+                .sendForceReply(
+                        CHAT_ID, msg("wizard.invalid_max_players"), SOURCE_MESSAGE_ID);
 
         assertThatCode(() -> wizard.handleText(USER_ID, CHAT_ID, "abc", sender))
                 .doesNotThrowAnyException();
 
-        verify(sender).sendMessage(
-                eq(CHAT_ID), eq(msg("wizard.invalid_max_players")), any(ReplyKeyboard.class));
+        verify(sender).sendForceReply(
+                CHAT_ID, msg("wizard.invalid_max_players"), SOURCE_MESSAGE_ID);
         verify(sender, never()).deleteMessage(CHAT_ID, MAX_PLAYERS_FORCE_REPLY_ID);
         assertThat(getDraftField(draft, "step").toString()).isEqualTo("WAITING_MAX_PLAYERS");
         assertThat(getDraftField(draft, "maxPlayers")).isNull();
@@ -1222,8 +1277,10 @@ class TelegramWizardTest {
 
     private void stubMessageIds() {
         when(sender.sendMessage(eq(CHAT_ID), anyString(), any(ReplyKeyboard.class)))
+                .thenReturn(PROMPT_MESSAGE_ID, 13, 14, 15, 16);
+        lenient().when(sender.sendForceReply(
+                        eq(CHAT_ID), anyString(), eq(SOURCE_MESSAGE_ID)))
                 .thenReturn(
-                        PROMPT_MESSAGE_ID,
                         LOCATION_FORCE_REPLY_ID,
                         MAX_PLAYERS_FORCE_REPLY_ID,
                         13,
@@ -1234,7 +1291,7 @@ class TelegramWizardTest {
 
     private LocalDate advanceToTimeStep() {
         var today = LocalDate.now();
-        wizard.start(USER_ID, CHAT_ID, sender);
+        wizard.start(USER_ID, CHAT_ID, SOURCE_MESSAGE_ID, sender);
         wizard.handleCallback(USER_ID, CHAT_ID, "wizard:date:" + today, sender);
         return today;
     }

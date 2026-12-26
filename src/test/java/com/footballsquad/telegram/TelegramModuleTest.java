@@ -79,7 +79,7 @@ class TelegramModuleTest {
     void shouldCreateAndPersistMatchFromWizard() {
         var sender = new RecordingSender();
         var today = LocalDate.now();
-        wizard.start(42L, 123L, sender);
+        wizard.start(42L, 123L, 42, sender);
         wizard.handleCallback(42L, 123L, "wizard:date:" + today, sender);
         wizard.handleCallback(42L, 123L, "wizard:time:20:00", sender);
         wizard.handleText(42L, 123L, "Pitch 1", sender);
@@ -104,6 +104,11 @@ class TelegramModuleTest {
 
         @Override
         public int sendMessage(long chatId, String text, ReplyKeyboard replyMarkup) {
+            return nextMessageId++;
+        }
+
+        @Override
+        public int sendForceReply(long chatId, String text, Integer replyToMessageId) {
             return nextMessageId++;
         }
 

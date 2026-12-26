@@ -7,7 +7,6 @@ import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.context.MessageSource;
 import org.springframework.stereotype.Service;
-import org.telegram.telegrambots.meta.api.objects.replykeyboard.ForceReplyKeyboard;
 import org.telegram.telegrambots.meta.api.objects.replykeyboard.InlineKeyboardMarkup;
 import org.telegram.telegrambots.meta.api.objects.replykeyboard.buttons.InlineKeyboardButton;
 import org.telegram.telegrambots.meta.api.objects.replykeyboard.buttons.InlineKeyboardRow;
@@ -49,6 +48,7 @@ public class TelegramWizard {
     // In-memory wizard drafts keyed by (chatId, userId), with a 30-minute TTL.
     // Updates to a single draft are synchronized; confirmation is atomic to prevent duplicate matches.
     private final Map<DraftKey, Draft> drafts = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<DraftKey, Object> startLocks = new ConcurrentHashMap<>();
 
     public TelegramWizard(
             MatchService matchService,
@@ -57,33 +57,41 @@ public class TelegramWizard {
         this.messages = Objects.requireNonNull(messages, "messages must not be null");
     }
 
-    public void start(long userId, long chatId, TelegramMessageSender sender) {
+    public void start(
+            long userId,
+            long chatId,
+            Integer sourceMessageId,
+            TelegramMessageSender sender) {
         var key = new DraftKey(chatId, userId);
-        var existing = drafts.get(key);
-        if (existing != null) {
-            boolean confirming;
-            boolean removed = false;
-            synchronized (existing) {
-                confirming = existing.confirming.get();
-                if (!confirming) {
-                    removed = drafts.remove(key, existing);
+        var lock = startLocks.computeIfAbsent(key, ignored -> new Object());
+        synchronized (lock) {
+            var existing = drafts.get(key);
+            if (existing != null) {
+                boolean confirming;
+                boolean removed = false;
+                synchronized (existing) {
+                    confirming = existing.confirming.get();
+                    if (!confirming) {
+                        removed = drafts.remove(key, existing);
+                    }
+                }
+                if (confirming) {
+                    sendBestEffort(chatId, msg("wizard.confirm_in_progress"), sender);
+                    return;
+                }
+                if (removed) {
+                    cleanupDraft(existing, sender, "wizard.cancelled");
                 }
             }
-            if (confirming) {
-                sendBestEffort(chatId, msg("wizard.confirm_in_progress"), sender);
-                return;
-            }
-            if (removed) {
-                cleanupDraft(existing, sender, "wizard.cancelled");
-            }
-        }
 
-        var draft = new Draft();
-        draft.chatId = chatId;
-        draft.step = Step.WAITING_DATE;
-        draft.lastActivityAt = Instant.now();
-        draft.messageId = sender.sendMessage(chatId, msg("wizard.date.prompt"), dateKeyboard());
-        drafts.put(key, draft);
+            var draft = new Draft();
+            draft.chatId = chatId;
+            draft.sourceMessageId = sourceMessageId;
+            draft.step = Step.WAITING_DATE;
+            draft.lastActivityAt = Instant.now();
+            draft.messageId = sender.sendMessage(chatId, msg("wizard.date.prompt"), dateKeyboard());
+            drafts.put(key, draft);
+        }
     }
 
     public void handleCallback(long userId, long chatId, String data, TelegramMessageSender sender) {
@@ -129,6 +137,7 @@ public class TelegramWizard {
 
         if (data.startsWith("wizard:time:")) {
             int messageId;
+            Integer sourceMessageId;
             long version;
             LocalTime time;
             synchronized (draft) {
@@ -147,12 +156,13 @@ public class TelegramWizard {
                 }
                 version = draft.version;
                 messageId = draft.messageId;
+                sourceMessageId = draft.sourceMessageId;
             }
 
             Integer newForceReplyMessageId = null;
             try {
-                newForceReplyMessageId = sender.sendMessage(
-                        chatId, msg("wizard.location.force_reply"), forceReplyKeyboard());
+                newForceReplyMessageId = sender.sendForceReply(
+                        chatId, msg("wizard.location.force_reply"), sourceMessageId);
                 sender.editMessageText(chatId, messageId, msg("wizard.location.prompt"), null);
             } catch (RuntimeException exception) {
                 log.warn("Failed to advance Telegram wizard time selection in chat {}",
@@ -205,6 +215,7 @@ public class TelegramWizard {
         LocalDate date;
         LocalTime time;
         String location;
+        Integer sourceMessageId;
 
         synchronized (draft) {
             if (drafts.get(key) != draft) {
@@ -217,6 +228,7 @@ public class TelegramWizard {
             date = draft.date;
             time = draft.time;
             location = draft.location;
+            sourceMessageId = draft.sourceMessageId;
         }
 
         if (step == Step.WAITING_LOCATION) {
@@ -229,8 +241,8 @@ public class TelegramWizard {
 
             Integer newForceReplyMessageId = null;
             try {
-                newForceReplyMessageId = sender.sendMessage(
-                        chatId, msg("wizard.max_players.force_reply"), forceReplyKeyboard());
+                newForceReplyMessageId = sender.sendForceReply(
+                        chatId, msg("wizard.max_players.force_reply"), sourceMessageId);
                 sender.editMessageText(
                         chatId, messageId, msg("wizard.max_players.prompt"), null);
             } catch (RuntimeException exception) {
@@ -333,6 +345,23 @@ public class TelegramWizard {
         }
         if (removed) {
             cleanupDraft(draft, sender, expired ? "wizard.expired" : "wizard.cancelled");
+        }
+    }
+
+    public void cancelSilently(long userId, long chatId, TelegramMessageSender sender) {
+        var key = new DraftKey(chatId, userId);
+        var draft = drafts.get(key);
+        if (draft == null) {
+            return;
+        }
+        boolean removed = false;
+        synchronized (draft) {
+            if (!draft.confirming.get()) {
+                removed = drafts.remove(key, draft);
+            }
+        }
+        if (removed) {
+            cleanupDraft(draft, sender, "wizard.cancelled");
         }
     }
 
@@ -491,9 +520,13 @@ public class TelegramWizard {
             Integer oldForceReplyMessageId,
             String text,
             TelegramMessageSender sender) {
+        Integer sourceMessageId;
+        synchronized (draft) {
+            sourceMessageId = draft.sourceMessageId;
+        }
         int newForceReplyMessageId;
         try {
-            newForceReplyMessageId = sender.sendMessage(chatId, text, forceReplyKeyboard());
+            newForceReplyMessageId = sender.sendForceReply(chatId, text, sourceMessageId);
         } catch (RuntimeException exception) {
             log.warn("Failed to send Telegram wizard validation reply in chat {}", chatId, exception);
             return;
@@ -625,10 +658,6 @@ public class TelegramWizard {
         return InlineKeyboardMarkup.builder().keyboard(List.of(row)).build();
     }
 
-    private static ForceReplyKeyboard forceReplyKeyboard() {
-        return ForceReplyKeyboard.builder().selective(true).build();
-    }
-
     record DraftKey(long chatId, long userId) {
     }
 
@@ -642,6 +671,7 @@ public class TelegramWizard {
 
     private static class Draft {
         long chatId;
+        Integer sourceMessageId;
         int messageId;
         Integer forceReplyMessageId;
         Step step;

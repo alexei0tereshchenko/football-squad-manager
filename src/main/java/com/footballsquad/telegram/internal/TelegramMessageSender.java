@@ -7,6 +7,8 @@ public interface TelegramMessageSender {
 
     int sendMessage(long chatId, String text, ReplyKeyboard replyMarkup);
 
+    int sendForceReply(long chatId, String text, Integer replyToMessageId);
+
     void editMessageText(long chatId, int messageId, String text, InlineKeyboardMarkup replyMarkup);
 
     void deleteMessage(long chatId, int messageId);

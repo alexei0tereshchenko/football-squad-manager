@@ -17,6 +17,7 @@ import org.telegram.telegrambots.meta.api.methods.updatingmessages.DeleteMessage
 import org.telegram.telegrambots.meta.api.methods.updatingmessages.EditMessageText;
 import org.telegram.telegrambots.meta.api.objects.Update;
 import org.telegram.telegrambots.meta.api.objects.message.Message;
+import org.telegram.telegrambots.meta.api.objects.replykeyboard.ForceReplyKeyboard;
 import org.telegram.telegrambots.meta.api.objects.replykeyboard.InlineKeyboardMarkup;
 import org.telegram.telegrambots.meta.api.objects.replykeyboard.ReplyKeyboard;
 import org.telegram.telegrambots.meta.exceptions.TelegramApiException;
@@ -106,6 +107,10 @@ public class TelegramBot implements SpringLongPollingBot, LongPollingUpdateConsu
 
         var chatId = message.getChatId();
         var userId = message.getFrom() != null ? message.getFrom().getId() : null;
+        if (userId == null) {
+            log.debug("Ignoring Telegram message without user in chat {}", chatId);
+            return;
+        }
         if (!authorization.isAllowed(chatId, userId)) {
             log.info("Ignoring Telegram command from unauthorized chat {} (user {})", chatId, userId);
             return;
@@ -117,30 +122,26 @@ public class TelegramBot implements SpringLongPollingBot, LongPollingUpdateConsu
             if (parsed.isPresent()) {
                 var command = parsed.get();
                 if ("/create_match".equals(command.name())) {
+                    wizard.cancelSilently(userId, chatId, this);
                     if (command.args().isBlank()) {
-                        if (userId != null) {
-                            wizard.start(userId, chatId, this);
-                        }
+                        wizard.start(userId, chatId, message.getMessageId(), this);
                     } else {
                         delegateToCommandHandler(text, chatId);
                     }
                     return;
                 }
                 if ("/cancel".equals(command.name())) {
-                    if (userId != null) {
-                        wizard.cancel(userId, chatId, this);
-                    }
+                    wizard.cancel(userId, chatId, this);
                     return;
                 }
+                wizard.cancelSilently(userId, chatId, this);
                 delegateToCommandHandler(text, chatId);
                 return;
             }
             if (text.startsWith("/")) {
                 return;
             }
-            if (userId != null) {
-                wizard.handleText(userId, chatId, text, this);
-            }
+            wizard.handleText(userId, chatId, text, this);
         } catch (Exception ex) {
             log.error("Failed to process Telegram update", ex);
             if (authorization.isAllowed(chatId, userId)) {
@@ -172,6 +173,10 @@ public class TelegramBot implements SpringLongPollingBot, LongPollingUpdateConsu
         }
         var chatId = callbackQuery.getMessage().getChatId();
         var userId = callbackQuery.getFrom() != null ? callbackQuery.getFrom().getId() : null;
+        if (userId == null) {
+            log.debug("Ignoring Telegram callback query {} without user", callbackQueryId);
+            return;
+        }
         if (!authorization.isAllowed(chatId, userId)) {
             log.info("Ignoring Telegram callback from unauthorized chat {} (user {})", chatId, userId);
             answerCallbackQuery(callbackQueryId, null);
@@ -179,9 +184,7 @@ public class TelegramBot implements SpringLongPollingBot, LongPollingUpdateConsu
         }
 
         try {
-            if (userId != null) {
-                wizard.handleCallback(userId, chatId, callbackQuery.getData(), this);
-            }
+            wizard.handleCallback(userId, chatId, callbackQuery.getData(), this);
         } catch (Exception ex) {
             log.error("Failed to process Telegram callback query", ex);
             try {
@@ -224,6 +227,20 @@ public class TelegramBot implements SpringLongPollingBot, LongPollingUpdateConsu
             return execute(sendMessage).getMessageId();
         } catch (TelegramApiException exception) {
             throw new RuntimeException("Failed to send Telegram message", exception);
+        }
+    }
+
+    @Override
+    public int sendForceReply(long chatId, String text, Integer replyToMessageId) {
+        try {
+            var sendMessage = new SendMessage(String.valueOf(chatId), text);
+            sendMessage.setReplyMarkup(ForceReplyKeyboard.builder().selective(true).build());
+            if (replyToMessageId != null) {
+                sendMessage.setReplyToMessageId(replyToMessageId);
+            }
+            return execute(sendMessage).getMessageId();
+        } catch (TelegramApiException exception) {
+            throw new RuntimeException("Failed to send Telegram force reply", exception);
         }
     }
 
