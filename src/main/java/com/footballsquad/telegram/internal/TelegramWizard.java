@@ -51,9 +51,23 @@ public class TelegramWizard {
 
     public void start(long userId, long chatId, TelegramMessageSender sender) {
         var key = new DraftKey(chatId, userId);
-        var previous = drafts.remove(key);
-        if (previous != null) {
-            cleanupDraft(previous, sender);
+        var existing = drafts.get(key);
+        if (existing != null) {
+            boolean confirming;
+            boolean removed = false;
+            synchronized (existing) {
+                confirming = existing.confirming.get();
+                if (!confirming) {
+                    removed = drafts.remove(key, existing);
+                }
+            }
+            if (confirming) {
+                sendBestEffort(chatId, msg("wizard.confirm_in_progress"), sender);
+                return;
+            }
+            if (removed) {
+                cleanupDraft(existing, sender);
+            }
         }
 
         var draft = new Draft();
@@ -104,33 +118,49 @@ public class TelegramWizard {
         if (data.startsWith("wizard:time:")) {
             int messageId;
             long version;
+            LocalTime time;
             synchronized (draft) {
                 if (drafts.get(key) != draft || draft.step != Step.WAITING_TIME || draft.date == null) {
                     return;
                 }
-                LocalTime time;
                 try {
                     time = LocalTime.parse(data.substring("wizard:time:".length()));
                 } catch (DateTimeParseException exception) {
                     log.debug("Ignoring malformed wizard time callback: {}", data);
                     return;
                 }
-                draft.time = time;
-                draft.step = Step.WAITING_LOCATION;
-                draft.lastActivityAt = Instant.now();
-                version = ++draft.version;
+                version = draft.version;
                 messageId = draft.messageId;
             }
-            if (!isCurrent(key, draft, version)) {
+
+            Integer newForceReplyMessageId = null;
+            try {
+                newForceReplyMessageId = sender.sendMessage(
+                        chatId, msg("wizard.location.force_reply"), forceReplyKeyboard());
+                sender.editMessageText(chatId, messageId, msg("wizard.location.prompt"), null);
+            } catch (RuntimeException exception) {
+                log.warn("Failed to advance Telegram wizard time selection in chat {}",
+                        chatId, exception);
+                deleteForceReplyBestEffort(chatId, newForceReplyMessageId, sender);
                 return;
             }
-            sender.editMessageText(chatId, messageId, msg("wizard.location.prompt"), null);
-            if (!isCurrent(key, draft, version)) {
-                return;
+
+            boolean applied;
+            synchronized (draft) {
+                applied = drafts.get(key) == draft
+                        && draft.step == Step.WAITING_TIME
+                        && draft.version == version;
+                if (applied) {
+                    draft.time = time;
+                    draft.step = Step.WAITING_LOCATION;
+                    draft.forceReplyMessageId = newForceReplyMessageId;
+                    draft.lastActivityAt = Instant.now();
+                    draft.version++;
+                }
             }
-            var forceReplyMessageId = sender.sendMessage(
-                    chatId, msg("wizard.location.force_reply"), forceReplyKeyboard());
-            applyForceReplyIfCurrent(key, draft, version, chatId, forceReplyMessageId, sender);
+            if (!applied) {
+                deleteForceReplyBestEffort(chatId, newForceReplyMessageId, sender);
+            }
             return;
         }
 
@@ -152,111 +182,166 @@ public class TelegramWizard {
         }
 
         var normalized = text == null ? "" : text.trim();
-        boolean locationStep;
-        boolean invalid;
+        Step step;
+        int messageId;
         Integer oldForceReplyMessageId;
-        int messageId = 0;
         long version;
-        LocalDate confirmDate = null;
-        LocalTime confirmTime = null;
-        String confirmLocation = null;
-        Integer confirmMaxPlayers = null;
+        LocalDate date;
+        LocalTime time;
+        String location;
 
         synchronized (draft) {
             if (drafts.get(key) != draft) {
                 return;
             }
-            if (draft.step == Step.WAITING_LOCATION) {
-                locationStep = true;
-                if (normalized.isBlank()) {
-                    invalid = true;
-                    oldForceReplyMessageId = draft.forceReplyMessageId;
-                    draft.forceReplyMessageId = null;
-                    draft.lastActivityAt = Instant.now();
-                    version = ++draft.version;
-                } else {
-                    invalid = false;
-                    draft.location = normalized;
-                    oldForceReplyMessageId = draft.forceReplyMessageId;
-                    draft.forceReplyMessageId = null;
-                    draft.step = Step.WAITING_MAX_PLAYERS;
-                    draft.lastActivityAt = Instant.now();
-                    version = ++draft.version;
-                    messageId = draft.messageId;
-                }
-            } else if (draft.step == Step.WAITING_MAX_PLAYERS) {
-                locationStep = false;
-                Integer maxPlayers;
-                try {
-                    maxPlayers = Integer.parseInt(normalized);
-                } catch (NumberFormatException exception) {
-                    maxPlayers = null;
-                }
-                if (maxPlayers == null || maxPlayers <= 0) {
-                    invalid = true;
-                    oldForceReplyMessageId = draft.forceReplyMessageId;
-                    draft.forceReplyMessageId = null;
-                    draft.lastActivityAt = Instant.now();
-                    version = ++draft.version;
-                } else {
-                    invalid = false;
-                    draft.maxPlayers = maxPlayers;
-                    oldForceReplyMessageId = draft.forceReplyMessageId;
-                    draft.forceReplyMessageId = null;
-                    draft.step = Step.CONFIRM;
-                    draft.lastActivityAt = Instant.now();
-                    version = ++draft.version;
-                    messageId = draft.messageId;
-                    confirmDate = draft.date;
-                    confirmTime = draft.time;
-                    confirmLocation = draft.location;
-                    confirmMaxPlayers = maxPlayers;
-                }
-            } else {
-                return;
-            }
+            step = draft.step;
+            messageId = draft.messageId;
+            oldForceReplyMessageId = draft.forceReplyMessageId;
+            version = draft.version;
+            date = draft.date;
+            time = draft.time;
+            location = draft.location;
         }
 
-        deleteForceReplyBestEffort(chatId, oldForceReplyMessageId, sender);
-        if (!isCurrent(key, draft, version)) {
+        if (step == Step.WAITING_LOCATION) {
+            if (normalized.isBlank()) {
+                retryWithForceReply(
+                        key, draft, version, Step.WAITING_LOCATION, chatId,
+                        oldForceReplyMessageId, msg("wizard.invalid_location"), sender);
+                return;
+            }
+
+            Integer newForceReplyMessageId = null;
+            try {
+                newForceReplyMessageId = sender.sendMessage(
+                        chatId, msg("wizard.max_players.force_reply"), forceReplyKeyboard());
+                sender.editMessageText(
+                        chatId, messageId, msg("wizard.max_players.prompt"), null);
+            } catch (RuntimeException exception) {
+                log.warn("Failed to advance Telegram wizard location step in chat {}",
+                        chatId, exception);
+                deleteForceReplyBestEffort(chatId, newForceReplyMessageId, sender);
+                return;
+            }
+
+            boolean applied;
+            synchronized (draft) {
+                applied = drafts.get(key) == draft
+                        && draft.step == Step.WAITING_LOCATION
+                        && draft.version == version;
+                if (applied) {
+                    draft.location = normalized;
+                    draft.forceReplyMessageId = newForceReplyMessageId;
+                    draft.step = Step.WAITING_MAX_PLAYERS;
+                    draft.lastActivityAt = Instant.now();
+                    draft.version++;
+                }
+            }
+            if (applied) {
+                deleteForceReplyBestEffort(chatId, oldForceReplyMessageId, sender);
+            } else {
+                deleteForceReplyBestEffort(chatId, newForceReplyMessageId, sender);
+            }
             return;
         }
 
-        if (locationStep) {
-            if (invalid) {
-                sendForceReplyIfCurrent(
-                        key, draft, version, chatId, msg("wizard.invalid_location"), sender);
-            } else {
-                sender.editMessageText(
-                        chatId, messageId, msg("wizard.max_players.prompt"), null);
-                sendForceReplyIfCurrent(
-                        key, draft, version, chatId, msg("wizard.max_players.force_reply"), sender);
-            }
-        } else if (invalid) {
-            sendForceReplyIfCurrent(
-                    key, draft, version, chatId, msg("wizard.invalid_max_players"), sender);
-        } else {
+        if (step != Step.WAITING_MAX_PLAYERS) {
+            return;
+        }
+
+        Integer maxPlayers;
+        try {
+            maxPlayers = Integer.parseInt(normalized);
+        } catch (NumberFormatException exception) {
+            maxPlayers = null;
+        }
+        if (maxPlayers == null || maxPlayers <= 0) {
+            retryWithForceReply(
+                    key, draft, version, Step.WAITING_MAX_PLAYERS, chatId,
+                    oldForceReplyMessageId, msg("wizard.invalid_max_players"), sender);
+            return;
+        }
+
+        try {
             sender.editMessageText(
                     chatId,
                     messageId,
-                    msg("wizard.confirm.prompt", confirmDate, confirmTime, confirmLocation, confirmMaxPlayers),
+                    msg("wizard.confirm.prompt", date, time, location, maxPlayers),
                     confirmKeyboard());
+        } catch (RuntimeException exception) {
+            log.warn("Failed to show Telegram wizard confirmation in chat {}", chatId, exception);
+            return;
+        }
+
+        Integer forceReplyToDelete = null;
+        boolean applied;
+        synchronized (draft) {
+            applied = drafts.get(key) == draft
+                    && draft.step == Step.WAITING_MAX_PLAYERS
+                    && draft.version == version;
+            if (applied) {
+                draft.maxPlayers = maxPlayers;
+                draft.step = Step.CONFIRM;
+                draft.forceReplyMessageId = null;
+                draft.lastActivityAt = Instant.now();
+                draft.version++;
+                forceReplyToDelete = oldForceReplyMessageId;
+            }
+        }
+        if (applied) {
+            deleteForceReplyBestEffort(chatId, forceReplyToDelete, sender);
         }
     }
 
     public void cancel(long userId, long chatId, TelegramMessageSender sender) {
         var key = new DraftKey(chatId, userId);
-        var draft = drafts.remove(key);
+        var draft = drafts.get(key);
         if (draft == null) {
-            try {
-                sender.sendMessage(chatId, msg("wizard.not_active"), null);
-            } catch (RuntimeException exception) {
-                log.warn("Failed to send Telegram wizard not-active message to chat {}", chatId, exception);
-            }
+            sendBestEffort(chatId, msg("wizard.not_active"), sender);
             return;
         }
 
-        cleanupDraft(draft, sender);
+        boolean confirming;
+        boolean removed = false;
+        synchronized (draft) {
+            confirming = draft.confirming.get();
+            if (!confirming) {
+                removed = drafts.remove(key, draft);
+            }
+        }
+        if (confirming) {
+            sendBestEffort(chatId, msg("wizard.confirm_in_progress"), sender);
+            return;
+        }
+        if (removed) {
+            cleanupDraft(draft, sender);
+        }
+    }
+
+    public void expireDrafts(TelegramMessageSender senderOrNull) {
+        var now = Instant.now();
+        for (var entry : drafts.entrySet()) {
+            var key = entry.getKey();
+            var draft = entry.getValue();
+            boolean removed = false;
+            synchronized (draft) {
+                if (draft.confirming.get()) {
+                    continue;
+                }
+                if (draft.lastActivityAt != null
+                        && draft.lastActivityAt.plus(DRAFT_TTL).isBefore(now)) {
+                    removed = drafts.remove(key, draft);
+                }
+            }
+            if (removed && senderOrNull != null) {
+                try {
+                    cleanupDraft(draft, senderOrNull);
+                } catch (RuntimeException exception) {
+                    log.warn("Failed to clean up expired Telegram wizard draft for chat {}",
+                            key.chatId(), exception);
+                }
+            }
+        }
     }
 
     private void handleConfirm(DraftKey key, long chatId, Draft draft, TelegramMessageSender sender) {
@@ -291,19 +376,38 @@ public class TelegramWizard {
                 log.warn("Failed to edit Telegram wizard success message in chat {}", chatId, exception);
             }
             deleteForceReplyBestEffort(chatId, takeForceReplyMessageId(draft), sender);
-            drafts.remove(key, draft);
+            if (!drafts.remove(key, draft)) {
+                log.warn("Telegram wizard draft for chat {} was already removed or replaced", chatId);
+            }
         } catch (RuntimeException exception) {
             log.error("Failed to create match from Telegram wizard for chat {}", chatId, exception);
-            try {
-                try {
-                    sender.editMessageText(chatId, messageId, msg("wizard.error"), null);
-                } catch (RuntimeException editException) {
-                    log.warn("Failed to edit Telegram wizard error message in chat {}", chatId, editException);
-                }
-                deleteForceReplyBestEffort(chatId, takeForceReplyMessageId(draft), sender);
-            } finally {
+            synchronized (draft) {
                 draft.confirming.set(false);
+                draft.lastActivityAt = Instant.now();
             }
+            var keyboard = confirmKeyboard();
+            try {
+                sender.editMessageText(chatId, messageId, msg("wizard.error"), keyboard);
+            } catch (RuntimeException editException) {
+                log.warn("Failed to edit Telegram wizard error message in chat {}", chatId, editException);
+                try {
+                    var newMessageId = sender.sendMessage(chatId, msg("wizard.error"), keyboard);
+                    synchronized (draft) {
+                        draft.messageId = newMessageId;
+                        draft.version++;
+                        draft.lastActivityAt = Instant.now();
+                    }
+                    try {
+                        sender.deleteMessage(chatId, messageId);
+                    } catch (RuntimeException deleteException) {
+                        log.warn("Failed to delete Telegram wizard old error message {} in chat {}",
+                                messageId, chatId, deleteException);
+                    }
+                } catch (RuntimeException sendException) {
+                    log.warn("Failed to send Telegram wizard error message in chat {}", chatId, sendException);
+                }
+            }
+            deleteForceReplyBestEffort(chatId, takeForceReplyMessageId(draft), sender);
         }
     }
 
@@ -351,45 +455,38 @@ public class TelegramWizard {
         }
     }
 
-    private void applyForceReplyIfCurrent(
+    private void retryWithForceReply(
             DraftKey key,
             Draft draft,
             long version,
+            Step expectedStep,
             long chatId,
-            Integer forceReplyMessageId,
-            TelegramMessageSender sender) {
-        boolean applied;
-        synchronized (draft) {
-            applied = drafts.get(key) == draft && draft.version == version;
-            if (applied) {
-                draft.forceReplyMessageId = forceReplyMessageId;
-            }
-        }
-        if (!applied) {
-            deleteForceReplyBestEffort(chatId, forceReplyMessageId, sender);
-        }
-    }
-
-    private void sendForceReplyIfCurrent(
-            DraftKey key,
-            Draft draft,
-            long version,
-            long chatId,
+            Integer oldForceReplyMessageId,
             String text,
             TelegramMessageSender sender) {
-        if (!isCurrent(key, draft, version)) {
+        int newForceReplyMessageId;
+        try {
+            newForceReplyMessageId = sender.sendMessage(chatId, text, forceReplyKeyboard());
+        } catch (RuntimeException exception) {
+            log.warn("Failed to send Telegram wizard validation reply in chat {}", chatId, exception);
             return;
         }
-        var forceReplyMessageId = sender.sendMessage(chatId, text, forceReplyKeyboard());
+
         boolean applied;
         synchronized (draft) {
-            applied = drafts.get(key) == draft && draft.version == version;
+            applied = drafts.get(key) == draft
+                    && draft.step == expectedStep
+                    && draft.version == version;
             if (applied) {
-                draft.forceReplyMessageId = forceReplyMessageId;
+                draft.forceReplyMessageId = newForceReplyMessageId;
+                draft.lastActivityAt = Instant.now();
+                draft.version++;
             }
         }
-        if (!applied) {
-            deleteForceReplyBestEffort(chatId, forceReplyMessageId, sender);
+        if (applied) {
+            deleteForceReplyBestEffort(chatId, oldForceReplyMessageId, sender);
+        } else {
+            deleteForceReplyBestEffort(chatId, newForceReplyMessageId, sender);
         }
     }
 
@@ -398,6 +495,14 @@ public class TelegramWizard {
             var forceReplyMessageId = draft.forceReplyMessageId;
             draft.forceReplyMessageId = null;
             return forceReplyMessageId;
+        }
+    }
+
+    private void sendBestEffort(long chatId, String text, TelegramMessageSender sender) {
+        try {
+            sender.sendMessage(chatId, text, null);
+        } catch (RuntimeException exception) {
+            log.warn("Failed to send Telegram wizard message to chat {}", chatId, exception);
         }
     }
 

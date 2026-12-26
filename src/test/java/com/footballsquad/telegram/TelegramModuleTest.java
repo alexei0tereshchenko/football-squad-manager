@@ -4,13 +4,19 @@ import com.footballsquad.TestcontainersConfiguration;
 import com.footballsquad.match.MatchService;
 import com.footballsquad.match.MatchStatus;
 import com.footballsquad.telegram.internal.TelegramCommandHandler;
+import com.footballsquad.telegram.internal.TelegramMessageSender;
+import com.footballsquad.telegram.internal.TelegramWizard;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.context.annotation.Import;
 import org.springframework.modulith.test.ApplicationModuleTest;
 import org.springframework.test.context.TestPropertySource;
+import org.telegram.telegrambots.meta.api.objects.replykeyboard.InlineKeyboardMarkup;
+import org.telegram.telegrambots.meta.api.objects.replykeyboard.ReplyKeyboard;
 
+import java.time.LocalDate;
 import java.time.LocalDateTime;
+import java.time.LocalTime;
 import java.util.UUID;
 import java.util.regex.Pattern;
 
@@ -33,6 +39,9 @@ class TelegramModuleTest {
 
     @Autowired
     MatchService matchService;
+
+    @Autowired
+    TelegramWizard wizard;
 
     @Test
     void shouldReplyToStartCommand() {
@@ -64,5 +73,56 @@ class TelegramModuleTest {
         assertThat(match.location()).isEqualTo("Pitch 1");
         assertThat(match.maxPlayers()).isEqualTo(10);
         assertThat(match.scheduledAt()).isEqualTo(LocalDateTime.parse("2026-12-31T20:00"));
+    }
+
+    @Test
+    void shouldCreateAndPersistMatchFromWizard() {
+        var sender = new RecordingSender();
+        var today = LocalDate.now();
+        wizard.start(42L, 123L, sender);
+        wizard.handleCallback(42L, 123L, "wizard:date:" + today, sender);
+        wizard.handleCallback(42L, 123L, "wizard:time:20:00", sender);
+        wizard.handleText(42L, 123L, "Pitch 1", sender);
+        wizard.handleText(42L, 123L, "10", sender);
+        wizard.handleCallback(42L, 123L, "wizard:confirm", sender);
+
+        var matcher = UUID_PATTERN.matcher(sender.lastEditedText());
+        assertThat(matcher.find()).isTrue();
+        var matchId = UUID.fromString(matcher.group());
+        var saved = matchService.findById(matchId);
+        assertThat(saved).isPresent();
+        var match = saved.get();
+        assertThat(match.scheduledAt()).isEqualTo(LocalDateTime.of(today, LocalTime.of(20, 0)));
+        assertThat(match.location()).isEqualTo("Pitch 1");
+        assertThat(match.maxPlayers()).isEqualTo(10);
+    }
+
+    private static final class RecordingSender implements TelegramMessageSender {
+
+        private int nextMessageId = 100;
+        private String lastEditedText = "";
+
+        @Override
+        public int sendMessage(long chatId, String text, ReplyKeyboard replyMarkup) {
+            return nextMessageId++;
+        }
+
+        @Override
+        public void editMessageText(
+                long chatId, int messageId, String text, InlineKeyboardMarkup replyMarkup) {
+            lastEditedText = text;
+        }
+
+        @Override
+        public void deleteMessage(long chatId, int messageId) {
+        }
+
+        @Override
+        public void answerCallbackQuery(String callbackQueryId, String text) {
+        }
+
+        private String lastEditedText() {
+            return lastEditedText;
+        }
     }
 }

@@ -30,6 +30,7 @@ import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.stream.IntStream;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -201,6 +202,28 @@ class TelegramWizardTest {
     @Test
     void shouldKeepDraftForRetryWhenMatchCreationFails() throws Exception {
         stubMessageIds();
+        advanceToConfirmStep();
+        when(matchService.create(any(CreateMatchCommand.class)))
+                .thenThrow(new IllegalArgumentException("failed"));
+
+        wizard.handleCallback(USER_ID, CHAT_ID, "wizard:confirm", sender);
+
+        var markupCaptor = ArgumentCaptor.forClass(InlineKeyboardMarkup.class);
+        verify(sender).editMessageText(
+                eq(CHAT_ID), eq(PROMPT_MESSAGE_ID), eq(msg("wizard.error")), markupCaptor.capture());
+        var buttons = buttons(markupCaptor.getValue());
+        assertThat(buttons).extracting(InlineKeyboardButton::getCallbackData)
+                .containsExactly("wizard:confirm", "wizard:cancel");
+        verify(sender).deleteMessage(CHAT_ID, MAX_PLAYERS_FORCE_REPLY_ID);
+        assertThat(draftCount()).isEqualTo(1);
+        clearInvocations(sender);
+        wizard.handleText(USER_ID, CHAT_ID, "ignored", sender);
+        verifyNoInteractions(sender);
+    }
+
+    @Test
+    void shouldCreateMatchOnConfirmRetryAfterFailure() throws Exception {
+        stubMessageIds();
         var today = advanceToConfirmStep();
         var matchId = UUID.randomUUID();
         when(matchService.create(any(CreateMatchCommand.class)))
@@ -211,22 +234,151 @@ class TelegramWizardTest {
         wizard.handleCallback(USER_ID, CHAT_ID, "wizard:confirm", sender);
 
         verify(sender).editMessageText(
-                eq(CHAT_ID), eq(PROMPT_MESSAGE_ID), eq(msg("wizard.error")), isNull());
-        verify(sender).deleteMessage(CHAT_ID, MAX_PLAYERS_FORCE_REPLY_ID);
+                eq(CHAT_ID), eq(PROMPT_MESSAGE_ID), eq(msg("wizard.error")), any(InlineKeyboardMarkup.class));
         assertThat(draftCount()).isEqualTo(1);
-        clearInvocations(sender);
-        wizard.handleText(USER_ID, CHAT_ID, "ignored", sender);
-        verifyNoInteractions(sender);
 
         wizard.handleCallback(USER_ID, CHAT_ID, "wizard:confirm", sender);
 
         verify(matchService, times(2)).create(new CreateMatchCommand(
+                LocalDateTime.of(today, TIME), "Поле 1", 10));
+        verify(sender, times(1)).editMessageText(
+                eq(CHAT_ID),
+                eq(PROMPT_MESSAGE_ID),
+                eq(msg("create_match.success", matchId)),
+                isNull());
+        assertThat(draftCount()).isZero();
+    }
+
+    @Test
+    void shouldSendNewErrorKeyboardWhenEditingErrorFails() throws Exception {
+        stubMessageIds();
+        var today = advanceToConfirmStep();
+        var matchId = UUID.randomUUID();
+        when(matchService.create(any(CreateMatchCommand.class)))
+                .thenThrow(new IllegalArgumentException("failed"))
+                .thenReturn(new Match(
+                        matchId, LocalDateTime.of(today, TIME), "Поле 1", 10, MatchStatus.SCHEDULED, null));
+        doThrow(new RuntimeException("edit failed"))
+                .when(sender)
+                .editMessageText(
+                        eq(CHAT_ID),
+                        eq(PROMPT_MESSAGE_ID),
+                        eq(msg("wizard.error")),
+                        any(InlineKeyboardMarkup.class));
+
+        wizard.handleCallback(USER_ID, CHAT_ID, "wizard:confirm", sender);
+
+        var markupCaptor = ArgumentCaptor.forClass(ReplyKeyboard.class);
+        verify(sender).sendMessage(eq(CHAT_ID), eq(msg("wizard.error")), markupCaptor.capture());
+        assertThat(markupCaptor.getValue()).isInstanceOf(InlineKeyboardMarkup.class);
+        var buttons = buttons((InlineKeyboardMarkup) markupCaptor.getValue());
+        assertThat(buttons).extracting(InlineKeyboardButton::getCallbackData)
+                .containsExactly("wizard:confirm", "wizard:cancel");
+        verify(sender).deleteMessage(CHAT_ID, PROMPT_MESSAGE_ID);
+        assertThat(draftCount()).isEqualTo(1);
+
+        wizard.handleCallback(USER_ID, CHAT_ID, "wizard:confirm", sender);
+
+        verify(sender).editMessageText(
+                eq(CHAT_ID), eq(13), eq(msg("create_match.success", matchId)), isNull());
+        assertThat(draftCount()).isZero();
+    }
+
+    @Test
+    void shouldNotCancelWhileConfirmIsInProgress() throws Exception {
+        stubMessageIds();
+        var today = advanceToConfirmStep();
+        var matchId = UUID.randomUUID();
+        var createEntered = new CountDownLatch(1);
+        var releaseCreate = new CountDownLatch(1);
+        when(matchService.create(any(CreateMatchCommand.class))).thenAnswer(invocation -> {
+            createEntered.countDown();
+            if (!releaseCreate.await(5, TimeUnit.SECONDS)) {
+                throw new IllegalStateException("timed out waiting to release match creation");
+            }
+            return new Match(
+                    matchId, LocalDateTime.of(today, TIME), "Поле 1", 10, MatchStatus.SCHEDULED, null);
+        });
+        clearInvocations(sender);
+
+        var executor = Executors.newSingleThreadExecutor();
+        try {
+            var confirm = executor.submit(
+                    () -> wizard.handleCallback(USER_ID, CHAT_ID, "wizard:confirm", sender));
+            assertThat(createEntered.await(5, TimeUnit.SECONDS)).isTrue();
+
+            wizard.cancel(USER_ID, CHAT_ID, sender);
+
+            verify(sender).sendMessage(
+                    eq(CHAT_ID), eq(msg("wizard.confirm_in_progress")), isNull());
+            assertThat(draftCount()).isEqualTo(1);
+
+            releaseCreate.countDown();
+            confirm.get(5, TimeUnit.SECONDS);
+        } finally {
+            releaseCreate.countDown();
+            executor.shutdownNow();
+        }
+
+        verify(matchService, times(1)).create(new CreateMatchCommand(
                 LocalDateTime.of(today, TIME), "Поле 1", 10));
         verify(sender).editMessageText(
                 eq(CHAT_ID),
                 eq(PROMPT_MESSAGE_ID),
                 eq(msg("create_match.success", matchId)),
                 isNull());
+        verify(sender, never()).editMessageText(
+                eq(CHAT_ID), eq(PROMPT_MESSAGE_ID), eq(msg("wizard.cancelled")), isNull());
+        assertThat(draftCount()).isZero();
+    }
+
+    @Test
+    void shouldNotStartWhileConfirmIsInProgress() throws Exception {
+        stubMessageIds();
+        var today = advanceToConfirmStep();
+        var matchId = UUID.randomUUID();
+        var createEntered = new CountDownLatch(1);
+        var releaseCreate = new CountDownLatch(1);
+        when(matchService.create(any(CreateMatchCommand.class))).thenAnswer(invocation -> {
+            createEntered.countDown();
+            if (!releaseCreate.await(5, TimeUnit.SECONDS)) {
+                throw new IllegalStateException("timed out waiting to release match creation");
+            }
+            return new Match(
+                    matchId, LocalDateTime.of(today, TIME), "Поле 1", 10, MatchStatus.SCHEDULED, null);
+        });
+        clearInvocations(sender);
+
+        var executor = Executors.newSingleThreadExecutor();
+        try {
+            var confirm = executor.submit(
+                    () -> wizard.handleCallback(USER_ID, CHAT_ID, "wizard:confirm", sender));
+            assertThat(createEntered.await(5, TimeUnit.SECONDS)).isTrue();
+
+            wizard.start(USER_ID, CHAT_ID, sender);
+
+            verify(sender).sendMessage(
+                    eq(CHAT_ID), eq(msg("wizard.confirm_in_progress")), isNull());
+            assertThat(draftCount()).isEqualTo(1);
+
+            releaseCreate.countDown();
+            confirm.get(5, TimeUnit.SECONDS);
+        } finally {
+            releaseCreate.countDown();
+            executor.shutdownNow();
+        }
+
+        verify(matchService, times(1)).create(new CreateMatchCommand(
+                LocalDateTime.of(today, TIME), "Поле 1", 10));
+        verify(sender).editMessageText(
+                eq(CHAT_ID),
+                eq(PROMPT_MESSAGE_ID),
+                eq(msg("create_match.success", matchId)),
+                isNull());
+        verify(sender, never()).editMessageText(
+                eq(CHAT_ID), eq(PROMPT_MESSAGE_ID), eq(msg("wizard.cancelled")), isNull());
+        verify(sender, never()).sendMessage(
+                eq(CHAT_ID), eq(msg("wizard.date.prompt")), any(ReplyKeyboard.class));
         assertThat(draftCount()).isZero();
     }
 
@@ -343,7 +495,7 @@ class TelegramWizardTest {
     }
 
     @Test
-    void shouldApplyConcurrentTimeCallbackAndLocationTextConsistently() throws Exception {
+    void shouldIgnoreLocationTextWhileTimeCallbackIsInFlight() throws Exception {
         stubMessageIds();
         var today = advanceToTimeStep();
         clearInvocations(sender);
@@ -373,15 +525,24 @@ class TelegramWizardTest {
             executor.shutdownNow();
         }
 
-        verify(sender, never()).sendMessage(
+        verify(sender).sendMessage(
                 eq(CHAT_ID), eq(msg("wizard.location.force_reply")), any(ReplyKeyboard.class));
+        verify(sender).editMessageText(
+                eq(CHAT_ID), eq(PROMPT_MESSAGE_ID), eq(msg("wizard.location.prompt")), isNull());
+        verify(sender, never()).sendMessage(
+                eq(CHAT_ID), eq(msg("wizard.max_players.force_reply")), any(ReplyKeyboard.class));
+        clearInvocations(sender);
+
+        wizard.handleText(USER_ID, CHAT_ID, "Поле 1", sender);
+
         verify(sender).sendMessage(
                 eq(CHAT_ID), eq(msg("wizard.max_players.force_reply")), any(ReplyKeyboard.class));
+        verify(sender).deleteMessage(CHAT_ID, LOCATION_FORCE_REPLY_ID);
         clearInvocations(sender);
 
         wizard.handleText(USER_ID, CHAT_ID, "10", sender);
 
-        verify(sender).deleteMessage(CHAT_ID, LOCATION_FORCE_REPLY_ID);
+        verify(sender).deleteMessage(CHAT_ID, MAX_PLAYERS_FORCE_REPLY_ID);
         verify(sender).editMessageText(
                 eq(CHAT_ID),
                 eq(PROMPT_MESSAGE_ID),
@@ -489,6 +650,33 @@ class TelegramWizardTest {
         wizard.handleCallback(USER_ID, CHAT_ID, "wizard:date:" + today, sender);
         verify(sender).editMessageText(
                 eq(CHAT_ID), eq(PROMPT_MESSAGE_ID), eq(msg("wizard.time.prompt")), any(InlineKeyboardMarkup.class));
+    }
+
+    @Test
+    void shouldIgnoreDateCallbackWhenNotWaitingForDate() throws Exception {
+        stubMessageIds();
+        advanceToTimeStep();
+        var draft = activeDraft();
+        clearInvocations(sender);
+
+        wizard.handleCallback(USER_ID, CHAT_ID, "wizard:date:" + LocalDate.now(), sender);
+
+        verifyNoInteractions(sender);
+        assertThat(getDraftField(draft, "step").toString()).isEqualTo("WAITING_TIME");
+    }
+
+    @Test
+    void shouldIgnoreTimeCallbackWhenNotWaitingForTime() throws Exception {
+        stubMessageIds();
+        advanceToLocationStep();
+        var draft = activeDraft();
+        clearInvocations(sender);
+
+        wizard.handleCallback(USER_ID, CHAT_ID, "wizard:time:21:00", sender);
+
+        verifyNoInteractions(sender);
+        assertThat(getDraftField(draft, "step").toString()).isEqualTo("WAITING_LOCATION");
+        assertThat(getDraftField(draft, "time")).isEqualTo(TIME);
     }
 
     @Test
@@ -635,6 +823,325 @@ class TelegramWizardTest {
         assertThatCode(() -> wizard.handleCallback(USER_ID, CHAT_ID, "wizard:unknown", sender))
                 .doesNotThrowAnyException();
         verifyNoInteractions(sender);
+    }
+
+    @Test
+    void shouldExpireDraftAndCleanUpWhenExpiring() throws Exception {
+        stubMessageIds();
+        advanceToLocationStep();
+        setDraftField(activeDraft(), "lastActivityAt",
+                Instant.now().minus(Duration.ofMinutes(31)));
+        clearInvocations(sender);
+
+        wizard.expireDrafts(sender);
+
+        verify(sender).editMessageText(
+                CHAT_ID, PROMPT_MESSAGE_ID, msg("wizard.cancelled"), null);
+        verify(sender).deleteMessage(CHAT_ID, LOCATION_FORCE_REPLY_ID);
+        assertThat(draftCount()).isZero();
+    }
+
+    @Test
+    void shouldRetainConfirmingDraftWhenExpiring() throws Exception {
+        stubMessageIds();
+        advanceToConfirmStep();
+        var draft = activeDraft();
+        ((AtomicBoolean) getDraftField(draft, "confirming")).set(true);
+        setDraftField(draft, "lastActivityAt", Instant.now().minus(Duration.ofMinutes(31)));
+        clearInvocations(sender);
+
+        wizard.expireDrafts(sender);
+
+        assertThat(draftCount()).isEqualTo(1);
+        verifyNoInteractions(sender);
+    }
+
+    @Test
+    void shouldRemoveExpiredDraftWithoutCleanupWhenSenderIsNull() throws Exception {
+        stubMessageIds();
+        advanceToLocationStep();
+        setDraftField(activeDraft(), "lastActivityAt",
+                Instant.now().minus(Duration.ofMinutes(31)));
+        clearInvocations(sender);
+
+        wizard.expireDrafts(null);
+
+        assertThat(draftCount()).isZero();
+        verifyNoInteractions(sender);
+    }
+
+    @Test
+    void shouldNotExpireFreshDraft() throws Exception {
+        stubMessageIds();
+        advanceToLocationStep();
+        setDraftField(activeDraft(), "lastActivityAt",
+                Instant.now().minus(Duration.ofMinutes(29)));
+        clearInvocations(sender);
+
+        wizard.expireDrafts(sender);
+
+        assertThat(draftCount()).isEqualTo(1);
+        verifyNoInteractions(sender);
+    }
+
+    @Test
+    void shouldNotThrowWhenExpiredDraftCleanupFails() throws Exception {
+        stubMessageIds();
+        advanceToLocationStep();
+        setDraftField(activeDraft(), "lastActivityAt",
+                Instant.now().minus(Duration.ofMinutes(31)));
+        clearInvocations(sender);
+        doThrow(new RuntimeException("edit failed"))
+                .when(sender)
+                .editMessageText(CHAT_ID, PROMPT_MESSAGE_ID, msg("wizard.cancelled"), null);
+        doThrow(new RuntimeException("delete failed"))
+                .when(sender)
+                .deleteMessage(CHAT_ID, LOCATION_FORCE_REPLY_ID);
+
+        assertThatCode(() -> wizard.expireDrafts(sender)).doesNotThrowAnyException();
+
+        verify(sender).editMessageText(
+                CHAT_ID, PROMPT_MESSAGE_ID, msg("wizard.cancelled"), null);
+        verify(sender).deleteMessage(CHAT_ID, LOCATION_FORCE_REPLY_ID);
+        assertThat(draftCount()).isZero();
+    }
+
+    @Test
+    void shouldCleanUpExpiredDraftAndIgnoreText() throws Exception {
+        stubMessageIds();
+        advanceToLocationStep();
+        setDraftField(activeDraft(), "lastActivityAt",
+                Instant.now().minus(Duration.ofMinutes(31)));
+        clearInvocations(sender);
+        doThrow(new RuntimeException("edit failed"))
+                .when(sender)
+                .editMessageText(CHAT_ID, PROMPT_MESSAGE_ID, msg("wizard.cancelled"), null);
+
+        assertThatCode(() -> wizard.handleText(USER_ID, CHAT_ID, "Поле 1", sender))
+                .doesNotThrowAnyException();
+
+        verify(sender).editMessageText(
+                CHAT_ID, PROMPT_MESSAGE_ID, msg("wizard.cancelled"), null);
+        verify(sender).deleteMessage(CHAT_ID, LOCATION_FORCE_REPLY_ID);
+        verify(sender, never()).editMessageText(
+                eq(CHAT_ID), eq(PROMPT_MESSAGE_ID), eq(msg("wizard.max_players.prompt")), isNull());
+        verify(sender, never()).sendMessage(
+                eq(CHAT_ID), eq(msg("wizard.max_players.force_reply")), any(ReplyKeyboard.class));
+        assertThat(draftCount()).isZero();
+    }
+
+    @Test
+    void shouldIgnoreTextWhileWaitingForDate() throws Exception {
+        stubMessageIds();
+        wizard.start(USER_ID, CHAT_ID, sender);
+        clearInvocations(sender);
+
+        wizard.handleText(USER_ID, CHAT_ID, "Поле 1", sender);
+
+        verifyNoInteractions(sender);
+        var draft = activeDraft();
+        assertThat(getDraftField(draft, "step").toString()).isEqualTo("WAITING_DATE");
+        assertThat(getDraftField(draft, "location")).isNull();
+        assertThat(getDraftField(draft, "maxPlayers")).isNull();
+    }
+
+    @Test
+    void shouldIgnoreTextWhileWaitingForTime() throws Exception {
+        stubMessageIds();
+        advanceToTimeStep();
+        clearInvocations(sender);
+
+        wizard.handleText(USER_ID, CHAT_ID, "Поле 1", sender);
+
+        verifyNoInteractions(sender);
+        var draft = activeDraft();
+        assertThat(getDraftField(draft, "step").toString()).isEqualTo("WAITING_TIME");
+        assertThat(getDraftField(draft, "time")).isNull();
+        assertThat(getDraftField(draft, "location")).isNull();
+    }
+
+    @Test
+    void shouldIgnoreTextWhileConfirming() throws Exception {
+        stubMessageIds();
+        advanceToConfirmStep();
+        clearInvocations(sender);
+
+        wizard.handleText(USER_ID, CHAT_ID, "20", sender);
+
+        verifyNoInteractions(sender);
+        var draft = activeDraft();
+        assertThat(getDraftField(draft, "step").toString()).isEqualTo("CONFIRM");
+        assertThat(getDraftField(draft, "maxPlayers")).isEqualTo(10);
+    }
+
+    @Test
+    void shouldKeepWaitingTimeWhenLocationForceReplySendFails() throws Exception {
+        stubMessageIds();
+        advanceToTimeStep();
+        var draft = activeDraft();
+        clearInvocations(sender);
+        doThrow(new RuntimeException("send failed"))
+                .when(sender)
+                .sendMessage(
+                        eq(CHAT_ID), eq(msg("wizard.location.force_reply")), any(ReplyKeyboard.class));
+
+        assertThatCode(() -> wizard.handleCallback(USER_ID, CHAT_ID, "wizard:time:20:00", sender))
+                .doesNotThrowAnyException();
+
+        verify(sender).sendMessage(
+                eq(CHAT_ID), eq(msg("wizard.location.force_reply")), any(ReplyKeyboard.class));
+        verify(sender, never()).editMessageText(
+                eq(CHAT_ID), eq(PROMPT_MESSAGE_ID), eq(msg("wizard.location.prompt")), isNull());
+        assertThat(getDraftField(draft, "step").toString()).isEqualTo("WAITING_TIME");
+        assertThat(getDraftField(draft, "time")).isNull();
+        assertThat(getDraftField(draft, "forceReplyMessageId")).isNull();
+    }
+
+    @Test
+    void shouldKeepWaitingTimeWhenLocationPromptEditFails() throws Exception {
+        stubMessageIds();
+        advanceToTimeStep();
+        var draft = activeDraft();
+        clearInvocations(sender);
+        doThrow(new RuntimeException("edit failed"))
+                .when(sender)
+                .editMessageText(CHAT_ID, PROMPT_MESSAGE_ID, msg("wizard.location.prompt"), null);
+
+        assertThatCode(() -> wizard.handleCallback(USER_ID, CHAT_ID, "wizard:time:20:00", sender))
+                .doesNotThrowAnyException();
+
+        verify(sender).sendMessage(
+                eq(CHAT_ID), eq(msg("wizard.location.force_reply")), any(ReplyKeyboard.class));
+        verify(sender).editMessageText(
+                CHAT_ID, PROMPT_MESSAGE_ID, msg("wizard.location.prompt"), null);
+        verify(sender).deleteMessage(CHAT_ID, LOCATION_FORCE_REPLY_ID);
+        assertThat(getDraftField(draft, "step").toString()).isEqualTo("WAITING_TIME");
+        assertThat(getDraftField(draft, "time")).isNull();
+        assertThat(getDraftField(draft, "forceReplyMessageId")).isNull();
+    }
+
+    @Test
+    void shouldKeepWaitingLocationWhenMaxPlayersForceReplySendFails() throws Exception {
+        stubMessageIds();
+        advanceToLocationStep();
+        var draft = activeDraft();
+        clearInvocations(sender);
+        doThrow(new RuntimeException("send failed"))
+                .when(sender)
+                .sendMessage(
+                        eq(CHAT_ID),
+                        eq(msg("wizard.max_players.force_reply")),
+                        any(ReplyKeyboard.class));
+
+        assertThatCode(() -> wizard.handleText(USER_ID, CHAT_ID, "Поле 1", sender))
+                .doesNotThrowAnyException();
+
+        verify(sender).sendMessage(
+                eq(CHAT_ID),
+                eq(msg("wizard.max_players.force_reply")),
+                any(ReplyKeyboard.class));
+        verify(sender, never()).editMessageText(
+                eq(CHAT_ID), eq(PROMPT_MESSAGE_ID), eq(msg("wizard.max_players.prompt")), isNull());
+        verify(sender, never()).deleteMessage(CHAT_ID, LOCATION_FORCE_REPLY_ID);
+        assertThat(getDraftField(draft, "step").toString()).isEqualTo("WAITING_LOCATION");
+        assertThat(getDraftField(draft, "location")).isNull();
+        assertThat(getDraftField(draft, "forceReplyMessageId")).isEqualTo(LOCATION_FORCE_REPLY_ID);
+    }
+
+    @Test
+    void shouldKeepWaitingLocationWhenMaxPlayersPromptEditFails() throws Exception {
+        stubMessageIds();
+        advanceToLocationStep();
+        var draft = activeDraft();
+        clearInvocations(sender);
+        doThrow(new RuntimeException("edit failed"))
+                .when(sender)
+                .editMessageText(CHAT_ID, PROMPT_MESSAGE_ID, msg("wizard.max_players.prompt"), null);
+
+        assertThatCode(() -> wizard.handleText(USER_ID, CHAT_ID, "Поле 1", sender))
+                .doesNotThrowAnyException();
+
+        verify(sender).sendMessage(
+                eq(CHAT_ID),
+                eq(msg("wizard.max_players.force_reply")),
+                any(ReplyKeyboard.class));
+        verify(sender).deleteMessage(CHAT_ID, MAX_PLAYERS_FORCE_REPLY_ID);
+        verify(sender, never()).deleteMessage(CHAT_ID, LOCATION_FORCE_REPLY_ID);
+        assertThat(getDraftField(draft, "step").toString()).isEqualTo("WAITING_LOCATION");
+        assertThat(getDraftField(draft, "location")).isNull();
+        assertThat(getDraftField(draft, "forceReplyMessageId")).isEqualTo(LOCATION_FORCE_REPLY_ID);
+    }
+
+    @Test
+    void shouldKeepWaitingMaxPlayersWhenConfirmPromptEditFails() throws Exception {
+        stubMessageIds();
+        var today = advanceToMaxPlayersStep();
+        var draft = activeDraft();
+        clearInvocations(sender);
+        doThrow(new RuntimeException("edit failed"))
+                .when(sender)
+                .editMessageText(
+                        eq(CHAT_ID),
+                        eq(PROMPT_MESSAGE_ID),
+                        eq(msg("wizard.confirm.prompt", today, TIME, "Поле 1", 10)),
+                        any(InlineKeyboardMarkup.class));
+
+        assertThatCode(() -> wizard.handleText(USER_ID, CHAT_ID, "10", sender))
+                .doesNotThrowAnyException();
+
+        verify(sender).editMessageText(
+                eq(CHAT_ID),
+                eq(PROMPT_MESSAGE_ID),
+                eq(msg("wizard.confirm.prompt", today, TIME, "Поле 1", 10)),
+                any(InlineKeyboardMarkup.class));
+        verify(sender, never()).deleteMessage(CHAT_ID, MAX_PLAYERS_FORCE_REPLY_ID);
+        assertThat(getDraftField(draft, "step").toString()).isEqualTo("WAITING_MAX_PLAYERS");
+        assertThat(getDraftField(draft, "maxPlayers")).isNull();
+        assertThat(getDraftField(draft, "forceReplyMessageId")).isEqualTo(MAX_PLAYERS_FORCE_REPLY_ID);
+    }
+
+    @Test
+    void shouldKeepForceReplyAndStepWhenInvalidLocationRetrySendFails() throws Exception {
+        stubMessageIds();
+        advanceToLocationStep();
+        var draft = activeDraft();
+        clearInvocations(sender);
+        doThrow(new RuntimeException("send failed"))
+                .when(sender)
+                .sendMessage(eq(CHAT_ID), eq(msg("wizard.invalid_location")), any(ReplyKeyboard.class));
+
+        assertThatCode(() -> wizard.handleText(USER_ID, CHAT_ID, "   ", sender))
+                .doesNotThrowAnyException();
+
+        verify(sender).sendMessage(
+                eq(CHAT_ID), eq(msg("wizard.invalid_location")), any(ReplyKeyboard.class));
+        verify(sender, never()).deleteMessage(CHAT_ID, LOCATION_FORCE_REPLY_ID);
+        verify(sender, never()).editMessageText(
+                eq(CHAT_ID), eq(PROMPT_MESSAGE_ID), eq(msg("wizard.max_players.prompt")), isNull());
+        assertThat(getDraftField(draft, "step").toString()).isEqualTo("WAITING_LOCATION");
+        assertThat(getDraftField(draft, "forceReplyMessageId")).isEqualTo(LOCATION_FORCE_REPLY_ID);
+    }
+
+    @Test
+    void shouldKeepForceReplyAndStepWhenInvalidMaxPlayersRetrySendFails() throws Exception {
+        stubMessageIds();
+        advanceToMaxPlayersStep();
+        var draft = activeDraft();
+        clearInvocations(sender);
+        doThrow(new RuntimeException("send failed"))
+                .when(sender)
+                .sendMessage(
+                        eq(CHAT_ID), eq(msg("wizard.invalid_max_players")), any(ReplyKeyboard.class));
+
+        assertThatCode(() -> wizard.handleText(USER_ID, CHAT_ID, "abc", sender))
+                .doesNotThrowAnyException();
+
+        verify(sender).sendMessage(
+                eq(CHAT_ID), eq(msg("wizard.invalid_max_players")), any(ReplyKeyboard.class));
+        verify(sender, never()).deleteMessage(CHAT_ID, MAX_PLAYERS_FORCE_REPLY_ID);
+        assertThat(getDraftField(draft, "step").toString()).isEqualTo("WAITING_MAX_PLAYERS");
+        assertThat(getDraftField(draft, "maxPlayers")).isNull();
+        assertThat(getDraftField(draft, "forceReplyMessageId")).isEqualTo(MAX_PLAYERS_FORCE_REPLY_ID);
     }
 
     private void stubMessageIds() {

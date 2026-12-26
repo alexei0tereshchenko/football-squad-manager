@@ -96,6 +96,25 @@ class TelegramBotTest {
                 .doesNotThrowAnyException();
 
         verify(wizard).handleCallback(42L, 123L, "wizard:confirm", bot);
+        assertThat(bot.sentMessages()).extracting(SendMessage::getChatId).containsExactly("123");
+        assertThat(bot.sentMessages()).extracting(SendMessage::getText)
+                .containsExactly("Произошла внутренняя ошибка. Попробуйте позже.");
+        assertThat(bot.answeredCallbackIds()).containsExactly("cb-1");
+        assertThat(bot.answeredCallbackTexts()).containsExactly((String) null);
+    }
+
+    @Test
+    void onUpdateReceivedAnswersCallbackWhenWizardAndErrorSendFail() {
+        var bot = new CapturingTelegramBot(commandHandler, wizard);
+        bot.failExecute(true);
+        doThrow(new RuntimeException("wizard failed")).when(wizard)
+                .handleCallback(42L, 123L, "wizard:confirm", bot);
+
+        assertThatCode(() -> bot.onUpdateReceived(callbackUpdate("cb-1", "wizard:confirm", 123L, 42L)))
+                .doesNotThrowAnyException();
+
+        verify(wizard).handleCallback(42L, 123L, "wizard:confirm", bot);
+        assertThat(bot.sentMessages()).isEmpty();
         assertThat(bot.answeredCallbackIds()).containsExactly("cb-1");
         assertThat(bot.answeredCallbackTexts()).containsExactly((String) null);
     }
