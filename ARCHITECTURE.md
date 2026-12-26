@@ -12,16 +12,16 @@ never reference `<module>.internal` directly.
 
 ## Modules
 
-| Module     | Status             | Responsibility                                                                                                                                                                    |
-|------------|--------------------|-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
-| `player`   | Implemented        | Player profiles: identity, names, optional Telegram username. Publishes `PlayerCreatedEvent`.                                                                                     |
-| `rating`   | Implemented        | Post-match player ratings: manual outfield or goalkeeping scores. Publishes `RatingSubmittedEvent` and `RatingUpdatedEvent`. `RatingEngine` SPI deferred.                         |
-| `match`    | Implemented        | Match lifecycle: creation and cancellation. Publishes `MatchCreatedEvent` and `MatchCancelledEvent`. Scheduling and booking polls are external triggers, not part of this module. |
-| `squad`    | Implemented        | Team balancing and squad persistence: one squad per match, balanced by ratings. Publishes `SquadCreatedEvent`.                                                                    |
-| `telegram` | Partially implemented | Inbound long polling adapter: `/start` and `/create_match`. Depends on the public `match` API and later other domain modules.                                                      |
-| `storage`  | Planned            | `VideoStorage` abstraction (S3-compatible or local).                                                                                                                              |
-| `sharding` | Planned / deferred | `ShardRouter` and virtual shard mapping. Not needed for the current single-node setup.                                                                                            |
-| `shared`   | Planned            | Cross-cutting concerns: events, idempotency, configuration.                                                                                                                       |
+| Module     | Status                | Responsibility                                                                                                                                                                    |
+|------------|-----------------------|-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| `player`   | Implemented           | Player profiles: identity, names, optional Telegram username. Publishes `PlayerCreatedEvent`.                                                                                     |
+| `rating`   | Implemented           | Post-match player ratings: manual outfield or goalkeeping scores. Publishes `RatingSubmittedEvent` and `RatingUpdatedEvent`. `RatingEngine` SPI deferred.                         |
+| `match`    | Implemented           | Match lifecycle: creation and cancellation. Publishes `MatchCreatedEvent` and `MatchCancelledEvent`. Scheduling and booking polls are external triggers, not part of this module. |
+| `squad`    | Implemented           | Team balancing and squad persistence: one squad per match, balanced by ratings. Publishes `SquadCreatedEvent`.                                                                    |
+| `telegram` | Partially implemented | Inbound long polling adapter: `/start` and `/create_match`. Depends on the public `match` API and later other domain modules.                                                     |
+| `storage`  | Planned               | `VideoStorage` abstraction (S3-compatible or local).                                                                                                                              |
+| `sharding` | Planned / deferred    | `ShardRouter` and virtual shard mapping. Not needed for the current single-node setup.                                                                                            |
+| `shared`   | Planned               | Cross-cutting concerns: events, idempotency, configuration.                                                                                                                       |
 
 Current package layout:
 
@@ -73,6 +73,11 @@ com.footballsquad
 │   └── internal/
 │       ├── TelegramBot.java
 │       ├── TelegramCommandHandler.java
+│       ├── TelegramWizard.java
+│       ├── TelegramMessageSender.java
+│       ├── TelegramCommandParser.java
+│       ├── TelegramDraftCleanupScheduler.java
+│       ├── TelegramLocale.java
 │       ├── TelegramMessagesConfiguration.java
 │       └── TelegramAuthorization.java
 ├── storage/                 # Planned
@@ -144,7 +149,14 @@ Telegram adapter:
   `CreateMatchCommand`, `Match`, `MatchStatus`) and later on other public domain module APIs; it
   must never reference any module's `internal` package.
 - Long polling and the `/start` and `/create_match` commands are implemented. Bot startup is
-  controlled by `telegram.bot.enabled` (default false; opt-in).
+  controlled by `telegram.bot.enabled` (default false; opt-in). The wizard bean and its cleanup
+  scheduler are opt-in with the same property; the scheduler uses a dedicated daemon executor rather
+  than global `@EnableScheduling`.
+- `/create_match` without arguments starts an interactive wizard: inline date/time buttons, then text
+  prompts for location and max players, followed by a confirmation/cancel keyboard before creating the
+  match. Wizard state is in-memory, keyed by `(chatId, userId)`, with a 30-minute TTL. Concurrent updates
+  to a single draft are synchronized; confirm is atomic to prevent duplicate matches. Text steps use
+  ForceReply, which is required for group chats with privacy mode enabled.
 - Telegram texts are localized via Spring MessageSource. Russian is the base locale; additional locales can be added by adding telegram/messages_<locale>.properties.
 - Commands received in group chats may include an @botname suffix; the handler strips it only when it matches the configured bot username case-insensitively, otherwise the command is ignored.
 - TelegramCommandHandler.handle receives chatId for audit logging. Notification routing to specific chats based on chatId (for MatchCreatedEvent, MatchCancelledEvent, SquadCreatedEvent, etc.) is not yet implemented; this is the planned use of chatId.

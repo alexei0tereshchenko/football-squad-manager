@@ -11,8 +11,15 @@ import org.springframework.stereotype.Component;
 import org.telegram.telegrambots.client.okhttp.OkHttpTelegramClient;
 import org.telegram.telegrambots.longpolling.interfaces.LongPollingUpdateConsumer;
 import org.telegram.telegrambots.longpolling.starter.SpringLongPollingBot;
+import org.telegram.telegrambots.meta.api.methods.AnswerCallbackQuery;
 import org.telegram.telegrambots.meta.api.methods.send.SendMessage;
+import org.telegram.telegrambots.meta.api.methods.updatingmessages.DeleteMessage;
+import org.telegram.telegrambots.meta.api.methods.updatingmessages.EditMessageText;
 import org.telegram.telegrambots.meta.api.objects.Update;
+import org.telegram.telegrambots.meta.api.objects.message.Message;
+import org.telegram.telegrambots.meta.api.objects.replykeyboard.ForceReplyKeyboard;
+import org.telegram.telegrambots.meta.api.objects.replykeyboard.InlineKeyboardMarkup;
+import org.telegram.telegrambots.meta.api.objects.replykeyboard.ReplyKeyboard;
 import org.telegram.telegrambots.meta.exceptions.TelegramApiException;
 import org.telegram.telegrambots.meta.generics.TelegramClient;
 
@@ -21,12 +28,13 @@ import java.util.Objects;
 
 @Component
 @ConditionalOnProperty(name = "telegram.bot.enabled", havingValue = "true", matchIfMissing = false)
-public class TelegramBot implements SpringLongPollingBot, LongPollingUpdateConsumer {
+public class TelegramBot implements SpringLongPollingBot, LongPollingUpdateConsumer, TelegramMessageSender {
 
     private static final Logger log = LoggerFactory.getLogger(TelegramBot.class);
 
     private final TelegramCommandHandler commandHandler;
     private final TelegramAuthorization authorization;
+    private final TelegramWizard wizard;
     private final MessageSource messages;
     private final String botToken;
     private final String botUsername;
@@ -37,14 +45,16 @@ public class TelegramBot implements SpringLongPollingBot, LongPollingUpdateConsu
     public TelegramBot(
             TelegramCommandHandler commandHandler,
             TelegramAuthorization authorization,
+            TelegramWizard wizard,
             @Qualifier("telegramMessageSource") MessageSource messages,
             @Value("${telegram.bot.token:}") String botToken,
             @Value("${telegram.bot.username:}") String botUsername) {
         this.commandHandler = Objects.requireNonNull(commandHandler, "commandHandler must not be null");
         this.authorization = Objects.requireNonNull(authorization, "authorization must not be null");
+        this.wizard = Objects.requireNonNull(wizard, "wizard must not be null");
         this.messages = Objects.requireNonNull(messages, "messages must not be null");
         this.botToken = botToken;
-        this.botUsername = TelegramBotUsername.normalize(botUsername);
+        this.botUsername = TelegramCommandParser.normalizeBotUsername(botUsername);
         validateCredentials();
     }
 
@@ -80,7 +90,14 @@ public class TelegramBot implements SpringLongPollingBot, LongPollingUpdateConsu
     }
 
     public void onUpdateReceived(Update update) {
-        if (update == null || !update.hasMessage() || update.getMessage() == null) {
+        if (update == null) {
+            return;
+        }
+        if (update.hasCallbackQuery()) {
+            handleCallbackQuery(update);
+            return;
+        }
+        if (!update.hasMessage() || update.getMessage() == null) {
             return;
         }
         var message = update.getMessage();
@@ -90,6 +107,10 @@ public class TelegramBot implements SpringLongPollingBot, LongPollingUpdateConsu
 
         var chatId = message.getChatId();
         var userId = message.getFrom() != null ? message.getFrom().getId() : null;
+        if (userId == null) {
+            log.debug("Ignoring Telegram message without user in chat {}", chatId);
+            return;
+        }
         if (!authorization.isAllowed(chatId, userId)) {
             log.info("Ignoring Telegram command from unauthorized chat {} (user {})", chatId, userId);
             return;
@@ -97,18 +118,90 @@ public class TelegramBot implements SpringLongPollingBot, LongPollingUpdateConsu
 
         try {
             var text = message.getText();
-            commandHandler.handle(text, chatId).ifPresent(reply -> {
-                try {
-                    sendMessage(chatId, reply);
-                } catch (Exception exception) {
-                    log.error("Failed to send Telegram reply to chat {}", chatId, exception);
+            var parsed = TelegramCommandParser.parse(text, botUsername);
+            if (parsed.isPresent()) {
+                var command = parsed.get();
+                var name = command.name();
+                if ("/cancel".equals(name)) {
+                    wizard.cancel(userId, chatId, this);
+                    return;
                 }
-            });
+                boolean isFlowStartingCommand = "/start".equals(name) || "/create_match".equals(name);
+                if (isFlowStartingCommand) {
+                    wizard.cancelSilently(userId, chatId, this);
+                    if ("/create_match".equals(name) && command.args().isBlank()) {
+                        wizard.start(userId, chatId, message.getMessageId(), this);
+                    } else {
+                        delegateToCommandHandler(text, chatId);
+                    }
+                    return;
+                }
+                delegateToCommandHandler(text, chatId);
+                return;
+            }
+            if (text.startsWith("/")) {
+                return;
+            }
+            wizard.handleText(userId, chatId, text, this);
         } catch (Exception ex) {
             log.error("Failed to process Telegram update", ex);
             if (authorization.isAllowed(chatId, userId)) {
                 sendInternalErrorReply(update);
             }
+        }
+    }
+
+    private void delegateToCommandHandler(String text, long chatId) {
+        commandHandler.handle(text, chatId).ifPresent(reply -> {
+            try {
+                sendMessage(chatId, reply);
+            } catch (Exception exception) {
+                log.error("Failed to send Telegram reply to chat {}", chatId, exception);
+            }
+        });
+    }
+
+    private void handleCallbackQuery(Update update) {
+        var callbackQuery = update.getCallbackQuery();
+        if (callbackQuery == null) {
+            return;
+        }
+        var callbackQueryId = callbackQuery.getId();
+        if (callbackQuery.getMessage() == null || callbackQuery.getMessage().getChatId() == null) {
+            log.warn("Ignoring Telegram callback query {} without message/chat", callbackQueryId);
+            answerCallbackQuery(callbackQueryId, null);
+            return;
+        }
+        var chatId = callbackQuery.getMessage().getChatId();
+        var userId = callbackQuery.getFrom() != null ? callbackQuery.getFrom().getId() : null;
+        if (userId == null) {
+            log.debug("Ignoring Telegram callback query {} without user", callbackQueryId);
+            answerCallbackQuery(callbackQueryId, null);
+            return;
+        }
+        if (!authorization.isAllowed(chatId, userId)) {
+            log.info("Ignoring Telegram callback from unauthorized chat {} (user {})", chatId, userId);
+            answerCallbackQuery(callbackQueryId, null);
+            return;
+        }
+
+        try {
+            wizard.handleCallback(userId, chatId, callbackQuery.getData(), this);
+        } catch (Exception ex) {
+            log.error("Failed to process Telegram callback query", ex);
+            if (authorization.isAllowed(chatId, userId)) {
+                try {
+                    sendMessage(
+                            chatId,
+                            messages.getMessage(
+                                    "telegram.internal_error", null, TelegramLocale.TELEGRAM_LOCALE),
+                            null);
+                } catch (RuntimeException sendException) {
+                    log.error("Failed to send Telegram internal error reply", sendException);
+                }
+            }
+        } finally {
+            answerCallbackQuery(callbackQueryId, null);
         }
     }
 
@@ -128,11 +221,88 @@ public class TelegramBot implements SpringLongPollingBot, LongPollingUpdateConsu
         }
     }
 
+    @Override
+    public int sendMessage(long chatId, String text, ReplyKeyboard replyMarkup) {
+        try {
+            var sendMessage = new SendMessage(String.valueOf(chatId), text);
+            if (replyMarkup != null) {
+                sendMessage.setReplyMarkup(replyMarkup);
+            }
+            return execute(sendMessage).getMessageId();
+        } catch (TelegramApiException exception) {
+            throw new RuntimeException("Failed to send Telegram message", exception);
+        }
+    }
+
+    @Override
+    public int sendForceReply(long chatId, String text, Integer replyToMessageId) {
+        try {
+            var sendMessage = new SendMessage(String.valueOf(chatId), text);
+            sendMessage.setReplyMarkup(
+                    ForceReplyKeyboard.builder().forceReply(true).selective(true).build());
+            if (replyToMessageId != null) {
+                sendMessage.setReplyToMessageId(replyToMessageId);
+            }
+            return execute(sendMessage).getMessageId();
+        } catch (TelegramApiException exception) {
+            throw new RuntimeException("Failed to send Telegram force reply", exception);
+        }
+    }
+
+    @Override
+    public void editMessageText(long chatId, int messageId, String text, InlineKeyboardMarkup replyMarkup) {
+        try {
+            var editMessageText = EditMessageText.builder()
+                    .chatId(String.valueOf(chatId))
+                    .messageId(messageId)
+                    .text(text)
+                    .replyMarkup(replyMarkup)
+                    .build();
+            execute(editMessageText);
+        } catch (TelegramApiException exception) {
+            throw new RuntimeException("Failed to edit Telegram message", exception);
+        }
+    }
+
+    @Override
+    public void deleteMessage(long chatId, int messageId) {
+        try {
+            execute(new DeleteMessage(String.valueOf(chatId), messageId));
+        } catch (Exception exception) {
+            log.warn("Failed to delete Telegram message {} in chat {}", messageId, chatId, exception);
+        }
+    }
+
+    @Override
+    public void answerCallbackQuery(String callbackQueryId, String text) {
+        try {
+            var builder = AnswerCallbackQuery.builder().callbackQueryId(callbackQueryId);
+            if (text != null) {
+                builder.text(text);
+            }
+            execute(builder.build());
+        } catch (Exception exception) {
+            log.warn("Failed to answer Telegram callback query {}", callbackQueryId, exception);
+        }
+    }
+
     protected void sendMessage(long chatId, String text) throws TelegramApiException {
         execute(new SendMessage(String.valueOf(chatId), text));
     }
 
-    protected void execute(SendMessage message) throws TelegramApiException {
+    protected Message execute(SendMessage message) throws TelegramApiException {
+        return getTelegramClient().execute(message);
+    }
+
+    protected void execute(EditMessageText message) throws TelegramApiException {
+        getTelegramClient().execute(message);
+    }
+
+    protected void execute(DeleteMessage message) throws TelegramApiException {
+        getTelegramClient().execute(message);
+    }
+
+    protected void execute(AnswerCallbackQuery message) throws TelegramApiException {
         getTelegramClient().execute(message);
     }
 
