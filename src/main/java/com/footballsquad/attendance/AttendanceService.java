@@ -49,11 +49,19 @@ public class AttendanceService {
 
         requireOpenMatch(command.matchId(), CannotVoteOnCancelledMatchException::new);
 
-        var attendance = attendanceRepository.upsert(
-                command.matchId(),
-                command.playerId(),
-                command.status()
-        );
+        Attendance attendance;
+        try {
+            attendance = attendanceRepository.upsert(
+                    command.matchId(),
+                    command.playerId(),
+                    command.status()
+            );
+        } catch (DataIntegrityViolationException exception) {
+            throw new AttendancePersistenceException(
+                    "Failed to persist attendance vote for match: " + command.matchId(),
+                    exception
+            );
+        }
         publishAfterCommit(() -> publisher.publishEvent(new AttendanceChangedEvent(
                 attendance.id(),
                 attendance.matchId(),
@@ -110,7 +118,15 @@ public class AttendanceService {
         if (match.status() == MatchStatus.CANCELLED) {
             throw new CannotRemoveGuestFromCancelledMatchException(matchId);
         }
-        var deleted = guestRepository.deleteByIdReturningCount(guestId);
+        int deleted;
+        try {
+            deleted = guestRepository.deleteByIdReturningCount(guestId);
+        } catch (DataIntegrityViolationException exception) {
+            throw new AttendancePersistenceException(
+                    "Failed to remove guest for match: " + matchId,
+                    exception
+            );
+        }
         if (deleted == 0) {
             throw new GuestNotFoundException(guestId);
         }

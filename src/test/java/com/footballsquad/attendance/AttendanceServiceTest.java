@@ -1,20 +1,28 @@
 package com.footballsquad.attendance;
 
 import com.footballsquad.TestcontainersConfiguration;
+import com.footballsquad.attendance.internal.AttendanceRepository;
+import com.footballsquad.attendance.internal.GuestEntity;
+import com.footballsquad.attendance.internal.GuestRepository;
 import com.footballsquad.match.CreateMatchCommand;
+import com.footballsquad.match.Match;
 import com.footballsquad.match.MatchNotFoundException;
 import com.footballsquad.match.MatchService;
+import com.footballsquad.match.MatchStatus;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.TestConfiguration;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Import;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.modulith.events.ApplicationModuleListener;
 import org.springframework.modulith.test.ApplicationModuleTest;
 import org.springframework.modulith.test.Scenario;
 
 import java.time.LocalDateTime;
 import java.util.List;
+import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.Callable;
@@ -26,6 +34,10 @@ import java.util.concurrent.TimeUnit;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verifyNoInteractions;
+import static org.mockito.Mockito.when;
 
 @ApplicationModuleTest(mode = ApplicationModuleTest.BootstrapMode.DIRECT_DEPENDENCIES)
 @Import({TestcontainersConfiguration.class, AttendanceServiceTest.EventCollectorConfiguration.class})
@@ -390,6 +402,67 @@ class AttendanceServiceTest {
         attendanceService.addGuest(new AddGuestCommand(matchId, UUID.randomUUID(), "Guest"));
 
         assertThat(attendanceService.countAttendees(matchId)).isEqualTo(3);
+    }
+
+    @Test
+    void shouldTranslateVotePersistenceFailureToAttendancePersistenceException() {
+        var attendanceRepository = mock(AttendanceRepository.class);
+        var guestRepository = mock(GuestRepository.class);
+        var matchService = mock(MatchService.class);
+        var publisher = mock(ApplicationEventPublisher.class);
+        var service = new AttendanceService(
+                attendanceRepository, guestRepository, matchService, publisher);
+        var matchId = UUID.randomUUID();
+        when(matchService.lockById(matchId)).thenReturn(Optional.of(scheduledMatch(matchId)));
+        var failure = new DataIntegrityViolationException(
+                "could not execute statement",
+                new RuntimeException("ERROR: null value in column \"player_id\" violates not-null constraint"));
+        when(attendanceRepository.upsert(any(), any(), any())).thenThrow(failure);
+
+        assertThatThrownBy(() -> service.vote(
+                new VoteCommand(matchId, UUID.randomUUID(), AttendanceStatus.GOING)))
+                .isInstanceOf(AttendancePersistenceException.class)
+                .isNotInstanceOf(DataIntegrityViolationException.class)
+                .hasMessage("Failed to persist attendance vote for match: " + matchId)
+                .hasCause(failure);
+        verifyNoInteractions(publisher);
+    }
+
+    @Test
+    void shouldTranslateRemoveGuestPersistenceFailureToAttendancePersistenceException() {
+        var attendanceRepository = mock(AttendanceRepository.class);
+        var guestRepository = mock(GuestRepository.class);
+        var matchService = mock(MatchService.class);
+        var publisher = mock(ApplicationEventPublisher.class);
+        var service = new AttendanceService(
+                attendanceRepository, guestRepository, matchService, publisher);
+        var matchId = UUID.randomUUID();
+        var guest = new Guest(UUID.randomUUID(), matchId, UUID.randomUUID(), "Alex");
+        when(guestRepository.findById(guest.id()))
+                .thenReturn(Optional.of(GuestEntity.from(guest)));
+        when(matchService.lockById(matchId)).thenReturn(Optional.of(scheduledMatch(matchId)));
+        var failure = new DataIntegrityViolationException(
+                "could not execute statement",
+                new RuntimeException("ERROR: integrity constraint violation"));
+        when(guestRepository.deleteByIdReturningCount(guest.id())).thenThrow(failure);
+
+        assertThatThrownBy(() -> service.removeGuest(guest.id()))
+                .isInstanceOf(AttendancePersistenceException.class)
+                .isNotInstanceOf(DataIntegrityViolationException.class)
+                .hasMessage("Failed to remove guest for match: " + matchId)
+                .hasCause(failure);
+        verifyNoInteractions(publisher);
+    }
+
+    private static Match scheduledMatch(UUID matchId) {
+        return new Match(
+                matchId,
+                LocalDateTime.now().plusDays(1),
+                "Pitch 1",
+                10,
+                MatchStatus.SCHEDULED,
+                null
+        );
     }
 
     @TestConfiguration(proxyBeanMethods = false)

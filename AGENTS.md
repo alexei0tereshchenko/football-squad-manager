@@ -47,6 +47,11 @@
 - TelegramAuthorization is fail-closed: bot cannot start without either a whitelist or telegram.bot.allow-all=true. Malformed whitelist entries fail startup; empty/whitespace-only entries between commas are ignored.
 - `/create_match` without arguments starts the interactive wizard; `/create_match` with arguments uses the one-shot parser. Wizard state is in-memory, keyed by (chatId, userId), with a 30-minute TTL. Concurrent updates to a single draft are synchronized; confirm is atomic to prevent duplicate matches. Text inputs use ForceReply, which is required for group chats with privacy mode enabled.
 
+## Test execution
+- Always run tests with the exact command from `AGENTS.md`: `./mvnw -B verify` (Windows: `.\mvnw.cmd -B verify`).
+- Do not pass ad-hoc JVM flags such as `-DargLine=...` or `-Xmx...` on the command line. JVM/test memory settings live in `pom.xml` (maven-surefire-plugin configuration).
+- If the host has insufficient memory, reduce `forkCount`/enable `reuseForks` in `pom.xml` or report the problem — do not override `argLine` from the CLI.
+
 ## Naming and packaging quirks
 - Artifact and Spring app name use the intentional-looking spelling `football-squad-manager` in `pom.xml` and `application.properties`; do not "fix" it casually.
 

@@ -9,6 +9,7 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.TestConfiguration;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Import;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.modulith.events.ApplicationModuleListener;
 import org.springframework.modulith.test.ApplicationModuleTest;
 
@@ -141,6 +142,54 @@ class AttendanceConcurrencyTest {
             assertThat(event.playerId()).isEqualTo(playerId);
             assertThat(event.status()).isEqualTo(AttendanceStatus.GOING);
         }
+    }
+
+    @Test
+    void shouldAllowOnlyOneConcurrentDuplicateGuestInsertion() throws Exception {
+        var matchId = matchService.create(
+                new CreateMatchCommand(LocalDateTime.now().plusDays(1), "Pitch 1", 10)).id();
+        var inviterPlayerId = UUID.randomUUID();
+        var command = new AddGuestCommand(matchId, inviterPlayerId, "Alex");
+        var bothReady = new CountDownLatch(2);
+        var successes = new ArrayList<Guest>();
+        var failures = new ArrayList<Throwable>();
+
+        try (var executor = Executors.newFixedThreadPool(2)) {
+            Callable<Guest> addGuestTask = () -> {
+                bothReady.countDown();
+                if (!bothReady.await(5, TimeUnit.SECONDS)) {
+                    throw new IllegalStateException("Timed out waiting for concurrent guest additions");
+                }
+                return attendanceService.addGuest(command);
+            };
+            var first = executor.submit(addGuestTask);
+            var second = executor.submit(addGuestTask);
+
+            for (var future : List.of(first, second)) {
+                try {
+                    successes.add(future.get(10, TimeUnit.SECONDS));
+                } catch (ExecutionException exception) {
+                    failures.add(exception.getCause());
+                }
+            }
+        }
+
+        assertThat(successes).hasSize(1);
+        assertThat(failures).hasSize(1);
+        assertThat(failures.get(0))
+                .isInstanceOf(DuplicateGuestException.class)
+                .hasMessage("Guest 'Alex' already added by inviter %s for match %s"
+                        .formatted(inviterPlayerId, matchId))
+                .isNotInstanceOf(DataIntegrityViolationException.class)
+                .isNotInstanceOf(AttendancePersistenceException.class);
+
+        var guests = attendanceService.findGuestsByMatchId(matchId);
+        assertThat(guests).hasSize(1);
+        var persisted = guests.get(0);
+        assertThat(persisted.id()).isEqualTo(successes.get(0).id());
+        assertThat(persisted.matchId()).isEqualTo(matchId);
+        assertThat(persisted.inviterPlayerId()).isEqualTo(inviterPlayerId);
+        assertThat(persisted.name()).isEqualTo("Alex");
     }
 
     private Callable<Attendance> voteTask(
