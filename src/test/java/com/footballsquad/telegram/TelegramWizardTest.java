@@ -435,14 +435,14 @@ class TelegramWizardTest {
         clearInvocations(sender);
         doThrow(new RuntimeException("edit failed"))
                 .when(sender)
-                .editMessageText(CHAT_ID, PROMPT_MESSAGE_ID, msg("wizard.cancelled"), null);
+                .editMessageText(CHAT_ID, PROMPT_MESSAGE_ID, msg("wizard.expired"), null);
 
         assertThatCode(() -> wizard.handleCallback(
                 USER_ID, CHAT_ID, "wizard:date:" + LocalDate.now(), sender))
                 .doesNotThrowAnyException();
 
         verify(sender).editMessageText(
-                CHAT_ID, PROMPT_MESSAGE_ID, msg("wizard.cancelled"), null);
+                CHAT_ID, PROMPT_MESSAGE_ID, msg("wizard.expired"), null);
         verify(sender).deleteMessage(CHAT_ID, LOCATION_FORCE_REPLY_ID);
         verify(sender, never()).editMessageText(
                 eq(CHAT_ID),
@@ -637,6 +637,82 @@ class TelegramWizardTest {
     }
 
     @Test
+    void shouldIgnoreDateCallbackInThePast() throws Exception {
+        stubMessageIds();
+        wizard.start(USER_ID, CHAT_ID, sender);
+        clearInvocations(sender);
+
+        wizard.handleCallback(
+                USER_ID, CHAT_ID, "wizard:date:" + LocalDate.now().minusDays(1), sender);
+
+        verifyNoInteractions(sender);
+        var draft = activeDraft();
+        assertThat(getDraftField(draft, "step").toString()).isEqualTo("WAITING_DATE");
+        assertThat(getDraftField(draft, "date")).isNull();
+    }
+
+    @Test
+    void shouldIgnoreDateCallbackBeyondAllowedRange() throws Exception {
+        stubMessageIds();
+        wizard.start(USER_ID, CHAT_ID, sender);
+        clearInvocations(sender);
+
+        wizard.handleCallback(
+                USER_ID, CHAT_ID, "wizard:date:" + LocalDate.now().plusDays(7), sender);
+
+        verifyNoInteractions(sender);
+        var draft = activeDraft();
+        assertThat(getDraftField(draft, "step").toString()).isEqualTo("WAITING_DATE");
+        assertThat(getDraftField(draft, "date")).isNull();
+    }
+
+    @Test
+    void shouldIgnoreTimeCallbackOutsidePresetTimes() throws Exception {
+        stubMessageIds();
+        advanceToTimeStep();
+        var draft = activeDraft();
+        clearInvocations(sender);
+
+        wizard.handleCallback(USER_ID, CHAT_ID, "wizard:time:03:00", sender);
+
+        verifyNoInteractions(sender);
+        assertThat(getDraftField(draft, "step").toString()).isEqualTo("WAITING_TIME");
+        assertThat(getDraftField(draft, "time")).isNull();
+    }
+
+    @Test
+    void shouldIgnoreMalformedDateCallback() throws Exception {
+        stubMessageIds();
+        wizard.start(USER_ID, CHAT_ID, sender);
+        clearInvocations(sender);
+
+        assertThatCode(() -> wizard.handleCallback(
+                USER_ID, CHAT_ID, "wizard:date:not-a-date", sender))
+                .doesNotThrowAnyException();
+
+        verifyNoInteractions(sender);
+        var draft = activeDraft();
+        assertThat(getDraftField(draft, "step").toString()).isEqualTo("WAITING_DATE");
+        assertThat(getDraftField(draft, "date")).isNull();
+    }
+
+    @Test
+    void shouldIgnoreMalformedTimeCallback() throws Exception {
+        stubMessageIds();
+        advanceToTimeStep();
+        var draft = activeDraft();
+        clearInvocations(sender);
+
+        assertThatCode(() -> wizard.handleCallback(
+                USER_ID, CHAT_ID, "wizard:time:25:99", sender))
+                .doesNotThrowAnyException();
+
+        verifyNoInteractions(sender);
+        assertThat(getDraftField(draft, "step").toString()).isEqualTo("WAITING_TIME");
+        assertThat(getDraftField(draft, "time")).isNull();
+    }
+
+    @Test
     void shouldIgnoreTimeCallbackBeforeDateStep() {
         stubMessageIds();
         wizard.start(USER_ID, CHAT_ID, sender);
@@ -779,7 +855,7 @@ class TelegramWizardTest {
         wizard.handleCallback(USER_ID, CHAT_ID, "wizard:date:" + LocalDate.now(), sender);
 
         verify(sender).editMessageText(
-                CHAT_ID, PROMPT_MESSAGE_ID, msg("wizard.cancelled"), null);
+                CHAT_ID, PROMPT_MESSAGE_ID, msg("wizard.expired"), null);
         verify(sender).deleteMessage(CHAT_ID, LOCATION_FORCE_REPLY_ID);
         verify(sender, never()).editMessageText(
                 eq(CHAT_ID), eq(PROMPT_MESSAGE_ID), eq(msg("wizard.time.prompt")),
@@ -836,7 +912,7 @@ class TelegramWizardTest {
         wizard.expireDrafts(sender);
 
         verify(sender).editMessageText(
-                CHAT_ID, PROMPT_MESSAGE_ID, msg("wizard.cancelled"), null);
+                CHAT_ID, PROMPT_MESSAGE_ID, msg("wizard.expired"), null);
         verify(sender).deleteMessage(CHAT_ID, LOCATION_FORCE_REPLY_ID);
         assertThat(draftCount()).isZero();
     }
@@ -893,7 +969,7 @@ class TelegramWizardTest {
         clearInvocations(sender);
         doThrow(new RuntimeException("edit failed"))
                 .when(sender)
-                .editMessageText(CHAT_ID, PROMPT_MESSAGE_ID, msg("wizard.cancelled"), null);
+                .editMessageText(CHAT_ID, PROMPT_MESSAGE_ID, msg("wizard.expired"), null);
         doThrow(new RuntimeException("delete failed"))
                 .when(sender)
                 .deleteMessage(CHAT_ID, LOCATION_FORCE_REPLY_ID);
@@ -901,7 +977,7 @@ class TelegramWizardTest {
         assertThatCode(() -> wizard.expireDrafts(sender)).doesNotThrowAnyException();
 
         verify(sender).editMessageText(
-                CHAT_ID, PROMPT_MESSAGE_ID, msg("wizard.cancelled"), null);
+                CHAT_ID, PROMPT_MESSAGE_ID, msg("wizard.expired"), null);
         verify(sender).deleteMessage(CHAT_ID, LOCATION_FORCE_REPLY_ID);
         assertThat(draftCount()).isZero();
     }
@@ -915,13 +991,13 @@ class TelegramWizardTest {
         clearInvocations(sender);
         doThrow(new RuntimeException("edit failed"))
                 .when(sender)
-                .editMessageText(CHAT_ID, PROMPT_MESSAGE_ID, msg("wizard.cancelled"), null);
+                .editMessageText(CHAT_ID, PROMPT_MESSAGE_ID, msg("wizard.expired"), null);
 
         assertThatCode(() -> wizard.handleText(USER_ID, CHAT_ID, "Поле 1", sender))
                 .doesNotThrowAnyException();
 
         verify(sender).editMessageText(
-                CHAT_ID, PROMPT_MESSAGE_ID, msg("wizard.cancelled"), null);
+                CHAT_ID, PROMPT_MESSAGE_ID, msg("wizard.expired"), null);
         verify(sender).deleteMessage(CHAT_ID, LOCATION_FORCE_REPLY_ID);
         verify(sender, never()).editMessageText(
                 eq(CHAT_ID), eq(PROMPT_MESSAGE_ID), eq(msg("wizard.max_players.prompt")), isNull());

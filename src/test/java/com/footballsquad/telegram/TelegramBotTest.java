@@ -16,6 +16,7 @@ import org.telegram.telegrambots.meta.api.objects.User;
 import org.telegram.telegrambots.meta.api.objects.chat.Chat;
 import org.telegram.telegrambots.meta.api.objects.message.Message;
 
+import java.io.IOException;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
@@ -24,6 +25,7 @@ import java.util.Optional;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.never;
@@ -104,6 +106,23 @@ class TelegramBotTest {
     }
 
     @Test
+    void onUpdateReceivedAnswersCallbackWhenWizardThrowsCheckedException() {
+        var bot = new CapturingTelegramBot(commandHandler, wizard);
+        doAnswer(invocation -> {
+            throw new IOException("wizard failed");
+        }).when(wizard).handleCallback(42L, 123L, "wizard:confirm", bot);
+
+        assertThatCode(() -> bot.onUpdateReceived(callbackUpdate("cb-1", "wizard:confirm", 123L, 42L)))
+                .doesNotThrowAnyException();
+
+        verify(wizard).handleCallback(42L, 123L, "wizard:confirm", bot);
+        assertThat(bot.sentMessages()).extracting(SendMessage::getText)
+                .containsExactly("Произошла внутренняя ошибка. Попробуйте позже.");
+        assertThat(bot.answeredCallbackIds()).containsExactly("cb-1");
+        assertThat(bot.answeredCallbackTexts()).containsExactly((String) null);
+    }
+
+    @Test
     void onUpdateReceivedAnswersCallbackWhenWizardAndErrorSendFail() {
         var bot = new CapturingTelegramBot(commandHandler, wizard);
         bot.failExecute(true);
@@ -127,6 +146,36 @@ class TelegramBotTest {
 
         verifyNoInteractions(wizard, commandHandler);
         assertThat(bot.sentMessages()).isEmpty();
+    }
+
+    @Test
+    void onUpdateReceivedIgnoresCreateMatchWithArgumentsAddressedToAnotherBot() {
+        var bot = new CapturingTelegramBot(commandHandler, wizard);
+
+        bot.onUpdateReceived(textUpdate(
+                "/create_match@other_bot 2026-12-31T20:00 \"Pitch 1\" 10", 123L, 42L));
+
+        verifyNoInteractions(wizard, commandHandler);
+        assertThat(bot.sentMessages()).isEmpty();
+    }
+
+    @Test
+    void onUpdateReceivedAnswersCallbackWithoutMessageAndSkipsWizard() {
+        var bot = new CapturingTelegramBot(commandHandler, wizard);
+        var callbackQuery = new CallbackQuery();
+        callbackQuery.setId("cb-1");
+        callbackQuery.setFrom(User.builder().id(42L).isBot(false).firstName("Test").build());
+        callbackQuery.setData("wizard:date:2026-12-25");
+        var update = new Update();
+        update.setUpdateId(1);
+        update.setCallbackQuery(callbackQuery);
+
+        assertThatCode(() -> bot.onUpdateReceived(update)).doesNotThrowAnyException();
+
+        verifyNoInteractions(wizard, commandHandler);
+        assertThat(bot.sentMessages()).isEmpty();
+        assertThat(bot.answeredCallbackIds()).containsExactly("cb-1");
+        assertThat(bot.answeredCallbackTexts()).containsExactly((String) null);
     }
 
     @Test

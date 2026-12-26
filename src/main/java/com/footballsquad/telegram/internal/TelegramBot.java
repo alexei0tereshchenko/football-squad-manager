@@ -166,6 +166,7 @@ public class TelegramBot implements SpringLongPollingBot, LongPollingUpdateConsu
         }
         var callbackQueryId = callbackQuery.getId();
         if (callbackQuery.getMessage() == null || callbackQuery.getMessage().getChatId() == null) {
+            log.warn("Ignoring Telegram callback query {} without message/chat", callbackQueryId);
             answerCallbackQuery(callbackQueryId, null);
             return;
         }
@@ -181,7 +182,7 @@ public class TelegramBot implements SpringLongPollingBot, LongPollingUpdateConsu
             if (userId != null) {
                 wizard.handleCallback(userId, chatId, callbackQuery.getData(), this);
             }
-        } catch (RuntimeException ex) {
+        } catch (Exception ex) {
             log.error("Failed to process Telegram callback query", ex);
             try {
                 sendMessage(

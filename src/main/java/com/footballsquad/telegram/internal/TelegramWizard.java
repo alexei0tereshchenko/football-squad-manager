@@ -24,6 +24,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
 
@@ -35,6 +36,13 @@ public class TelegramWizard {
     private static final Duration DRAFT_TTL = Duration.ofMinutes(30);
     private static final DateTimeFormatter DATE_BUTTON_FORMATTER = DateTimeFormatter.ofPattern("dd.MM");
     private static final List<String> TIME_OPTIONS = List.of("18:00", "19:00", "20:00", "21:00", "22:00");
+    private static final int ALLOWED_DAYS_AHEAD = 6;
+    private static final Set<LocalTime> PRESET_TIMES = Set.of(
+            LocalTime.of(18, 0),
+            LocalTime.of(19, 0),
+            LocalTime.of(20, 0),
+            LocalTime.of(21, 0),
+            LocalTime.of(22, 0));
 
     private final MatchService matchService;
     private final MessageSource messages;
@@ -66,7 +74,7 @@ public class TelegramWizard {
                 return;
             }
             if (removed) {
-                cleanupDraft(existing, sender);
+                cleanupDraft(existing, sender, "wizard.cancelled");
             }
         }
 
@@ -102,6 +110,10 @@ public class TelegramWizard {
                     log.debug("Ignoring malformed wizard date callback: {}", data);
                     return;
                 }
+                if (!isAllowedDate(date)) {
+                    log.debug("Ignoring out-of-range wizard date callback: {}", data);
+                    return;
+                }
                 draft.date = date;
                 draft.step = Step.WAITING_TIME;
                 draft.lastActivityAt = Instant.now();
@@ -127,6 +139,10 @@ public class TelegramWizard {
                     time = LocalTime.parse(data.substring("wizard:time:".length()));
                 } catch (DateTimeParseException exception) {
                     log.debug("Ignoring malformed wizard time callback: {}", data);
+                    return;
+                }
+                if (!isAllowedTime(time)) {
+                    log.debug("Ignoring unsupported wizard time callback: {}", data);
                     return;
                 }
                 version = draft.version;
@@ -303,9 +319,11 @@ public class TelegramWizard {
 
         boolean confirming;
         boolean removed = false;
+        boolean expired = false;
         synchronized (draft) {
             confirming = draft.confirming.get();
             if (!confirming) {
+                expired = isExpiredLocked(draft);
                 removed = drafts.remove(key, draft);
             }
         }
@@ -314,7 +332,7 @@ public class TelegramWizard {
             return;
         }
         if (removed) {
-            cleanupDraft(draft, sender);
+            cleanupDraft(draft, sender, expired ? "wizard.expired" : "wizard.cancelled");
         }
     }
 
@@ -335,7 +353,7 @@ public class TelegramWizard {
             }
             if (removed && senderOrNull != null) {
                 try {
-                    cleanupDraft(draft, senderOrNull);
+                    cleanupDraft(draft, senderOrNull, "wizard.expired");
                 } catch (RuntimeException exception) {
                     log.warn("Failed to clean up expired Telegram wizard draft for chat {}",
                             key.chatId(), exception);
@@ -417,26 +435,35 @@ public class TelegramWizard {
             return null;
         }
         long draftChatId;
+        boolean removed = false;
         synchronized (draft) {
             draftChatId = draft.chatId;
+            if (draftChatId == chatId && !draft.confirming.get() && isExpiredLocked(draft)) {
+                removed = drafts.remove(key, draft);
+            }
         }
         if (draftChatId != chatId) {
             return null;
         }
-        if (isExpired(draft)) {
-            if (drafts.remove(key, draft)) {
-                cleanupDraft(draft, sender);
-            }
+        if (removed) {
+            cleanupDraft(draft, sender, "wizard.expired");
             return null;
         }
         return draft;
     }
 
-    private static boolean isExpired(Draft draft) {
-        synchronized (draft) {
-            return draft.lastActivityAt != null
-                    && draft.lastActivityAt.plus(DRAFT_TTL).isBefore(Instant.now());
-        }
+    private static boolean isExpiredLocked(Draft draft) {
+        return draft.lastActivityAt != null
+                && draft.lastActivityAt.plus(DRAFT_TTL).isBefore(Instant.now());
+    }
+
+    private boolean isAllowedDate(LocalDate date) {
+        var today = LocalDate.now();
+        return !date.isBefore(today) && !date.isAfter(today.plusDays(ALLOWED_DAYS_AHEAD));
+    }
+
+    private boolean isAllowedTime(LocalTime time) {
+        return PRESET_TIMES.contains(time);
     }
 
     private static boolean canConfirm(Draft draft) {
@@ -519,7 +546,7 @@ public class TelegramWizard {
         }
     }
 
-    private void cleanupDraft(Draft draft, TelegramMessageSender sender) {
+    private void cleanupDraft(Draft draft, TelegramMessageSender sender, String messageKey) {
         if (draft == null) {
             return;
         }
@@ -533,9 +560,9 @@ public class TelegramWizard {
         }
 
         try {
-            sender.editMessageText(chatId, messageId, msg("wizard.cancelled"), null);
+            sender.editMessageText(chatId, messageId, msg(messageKey), null);
         } catch (RuntimeException exception) {
-            log.warn("Failed to edit Telegram wizard cancellation message {} in chat {}",
+            log.warn("Failed to edit Telegram wizard cleanup message {} in chat {}",
                     messageId, chatId, exception);
         }
         deleteForceReplyBestEffort(chatId, forceReplyMessageId, sender);
