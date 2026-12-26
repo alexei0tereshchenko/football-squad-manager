@@ -15,10 +15,11 @@ import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
+import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.Callable;
-import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
+import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -67,11 +68,12 @@ class AttendanceConcurrencyTest {
             assertThat(attendance.status()).isIn(AttendanceStatus.GOING, AttendanceStatus.NOT_GOING);
         });
 
-        var events = awaitEvents(matchId, playerId);
+        var events = awaitEvents(2);
         assertThat(events).hasSize(2);
         assertThat(events).allSatisfy(event -> {
             assertThat(event.matchId()).isEqualTo(matchId);
             assertThat(event.playerId()).isEqualTo(playerId);
+            assertThat(event.status()).isIn(AttendanceStatus.GOING, AttendanceStatus.NOT_GOING);
         });
     }
 
@@ -90,15 +92,17 @@ class AttendanceConcurrencyTest {
         };
     }
 
-    private List<AttendanceChangedEvent> awaitEvents(UUID matchId, UUID playerId)
-            throws InterruptedException {
-        var deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
-        while (eventCollector.eventsFor(matchId, playerId).size() < 2
-                && System.nanoTime() < deadline) {
-            Thread.sleep(10);
+    private List<AttendanceChangedEvent> awaitEvents(int expected) throws InterruptedException {
+        var events = new ArrayList<AttendanceChangedEvent>();
+        for (var i = 0; i < expected; i++) {
+            var event = eventCollector.poll(5, TimeUnit.SECONDS);
+            if (event == null) {
+                throw new AssertionError(
+                        "Timed out waiting for attendance event " + (i + 1) + " of " + expected);
+            }
+            events.add(event);
         }
-        Thread.sleep(100);
-        return eventCollector.eventsFor(matchId, playerId);
+        return events;
     }
 
     @TestConfiguration(proxyBeanMethods = false)
@@ -112,18 +116,15 @@ class AttendanceConcurrencyTest {
 
     public static class AttendanceEventCollector {
 
-        private final List<AttendanceChangedEvent> events = new CopyOnWriteArrayList<>();
+        private final BlockingQueue<AttendanceChangedEvent> events = new LinkedBlockingQueue<>();
 
         @ApplicationModuleListener
         public void onAttendanceChanged(AttendanceChangedEvent event) {
-            events.add(event);
+            events.offer(event);
         }
 
-        List<AttendanceChangedEvent> eventsFor(UUID matchId, UUID playerId) {
-            return events.stream()
-                    .filter(event -> event.matchId().equals(matchId)
-                            && event.playerId().equals(playerId))
-                    .toList();
+        public AttendanceChangedEvent poll(long timeout, TimeUnit unit) throws InterruptedException {
+            return events.poll(timeout, unit);
         }
     }
 }

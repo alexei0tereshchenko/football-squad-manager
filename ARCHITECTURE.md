@@ -12,17 +12,17 @@ never reference `<module>.internal` directly.
 
 ## Modules
 
-| Module     | Status                | Responsibility                                                                                                                                                                    |
-|------------|-----------------------|-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
-| `player`   | Implemented           | Player profiles: identity, names, optional Telegram username. Publishes `PlayerCreatedEvent`.                                                                                     |
-| `rating`   | Implemented           | Post-match player ratings: manual outfield or goalkeeping scores. Publishes `RatingSubmittedEvent` and `RatingUpdatedEvent`. `RatingEngine` SPI deferred.                         |
-| `match`    | Implemented           | Match lifecycle: creation and cancellation. Publishes `MatchCreatedEvent` and `MatchCancelledEvent`. Scheduling and booking polls are external triggers, not part of this module. |
-| `squad`    | Implemented           | Team balancing and squad persistence: one squad per match, balanced by ratings. Publishes `SquadCreatedEvent`.                                                                    |
-| `attendance` | Implemented (bot integration pending) | Per-match attendance votes (`GOING` / `NOT_GOING`) and guests with tracked inviter. Publishes `AttendanceChangedEvent`, `GuestAddedEvent`, `GuestRemovedEvent`.             |
-| `telegram` | Partially implemented | Inbound long polling adapter: `/start` and `/create_match`. Depends on the public `match` API and later other domain modules.                                                     |
-| `storage`  | Planned               | `VideoStorage` abstraction (S3-compatible or local).                                                                                                                              |
-| `sharding` | Planned / deferred    | `ShardRouter` and virtual shard mapping. Not needed for the current single-node setup.                                                                                            |
-| `shared`   | Planned               | Cross-cutting concerns: events, idempotency, configuration.                                                                                                                       |
+| Module       | Status                                | Responsibility                                                                                                                                                                    |
+|--------------|---------------------------------------|-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| `player`     | Implemented                           | Player profiles: identity, names, optional Telegram username. Publishes `PlayerCreatedEvent`.                                                                                     |
+| `rating`     | Implemented                           | Post-match player ratings: manual outfield or goalkeeping scores. Publishes `RatingSubmittedEvent` and `RatingUpdatedEvent`. `RatingEngine` SPI deferred.                         |
+| `match`      | Implemented                           | Match lifecycle: creation and cancellation. Publishes `MatchCreatedEvent` and `MatchCancelledEvent`. Scheduling and booking polls are external triggers, not part of this module. |
+| `squad`      | Implemented                           | Team balancing and squad persistence: one squad per match, balanced by ratings. Publishes `SquadCreatedEvent`.                                                                    |
+| `attendance` | Implemented (bot integration pending) | Per-match attendance votes (`GOING` / `NOT_GOING`) and guests with tracked inviter. Publishes `AttendanceChangedEvent`, `GuestAddedEvent`, `GuestRemovedEvent`.                   |
+| `telegram`   | Partially implemented                 | Inbound long polling adapter: `/start` and `/create_match`. Depends on the public `match` API and later other domain modules.                                                     |
+| `storage`    | Planned                               | `VideoStorage` abstraction (S3-compatible or local).                                                                                                                              |
+| `sharding`   | Planned / deferred                    | `ShardRouter` and virtual shard mapping. Not needed for the current single-node setup.                                                                                            |
+| `shared`     | Planned                               | Cross-cutting concerns: events, idempotency, configuration.                                                                                                                       |
 
 Current package layout:
 
@@ -82,6 +82,7 @@ com.footballsquad
 │   ├── GuestRemovedEvent.java
 │   ├── CannotVoteOnCancelledMatchException.java
 │   ├── CannotAddGuestToCancelledMatchException.java
+│   ├── CannotRemoveGuestFromCancelledMatchException.java
 │   ├── GuestNotFoundException.java
 │   └── internal/
 │       ├── AttendanceEntity.java
@@ -150,11 +151,17 @@ Attendance rules:
 
 - Attendance is separate from the match lifecycle; match owns creation and cancellation only.
 - One attendance row per `(matchId, playerId)`; voting again updates the existing status.
-- Voting is an upsert, race-safe via `INSERT ... ON CONFLICT (match_id, player_id) DO UPDATE`.
+- `vote` is a single DB upsert (`INSERT ... ON CONFLICT (match_id, player_id) DO UPDATE`) — no
+  read-then-write; events are published after commit.
 - Guests belong to a match, have an `inviterPlayerId` and a name, are not rated and do not vote.
-- Voting on a `CANCELLED` match is rejected with `CannotVoteOnCancelledMatchException`; adding a guest
-  to a `CANCELLED` match is rejected with `CannotAddGuestToCancelledMatchException`.
-- `countAttendees` counts `GOING` attendance rows plus guests for the match.
+- Read methods of attendance (`findByMatchId`, `findGuestsByMatchId`, `countAttendees`) throw
+  `MatchNotFoundException` for unknown `matchId`, consistent with write methods. Reads are allowed on
+  cancelled matches.
+- Cancelled matches are immutable for attendance: `vote`, `addGuest`, and `removeGuest` all reject
+  cancelled matches (`CannotVoteOnCancelledMatchException`,
+  `CannotAddGuestToCancelledMatchException`, `CannotRemoveGuestFromCancelledMatchException`).
+- `countAttendees` counts `GOING` attendance rows plus guests for the match via repository count
+  queries.
 - `attendance` depends only on the public `match` API (`MatchService`, `MatchStatus`,
   `MatchNotFoundException`), never on `player` or `telegram`, and never references `match.internal`.
 

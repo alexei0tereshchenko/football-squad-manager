@@ -185,6 +185,54 @@ class AttendanceServiceTest {
     }
 
     @Test
+    void shouldRejectRemoveGuestFromCancelledMatch() {
+        var matchId = createMatch();
+        var guest = attendanceService.addGuest(
+                new AddGuestCommand(matchId, UUID.randomUUID(), "Alex"));
+        matchService.cancel(matchId, "not enough players");
+
+        assertThatThrownBy(() -> attendanceService.removeGuest(guest.id()))
+                .isInstanceOf(CannotRemoveGuestFromCancelledMatchException.class)
+                .hasMessage("Cannot remove guest from cancelled match: " + matchId);
+
+        assertThat(attendanceService.findGuestsByMatchId(matchId)).hasSize(1);
+    }
+
+    @Test
+    void shouldRejectFindAttendancesForUnknownMatch() {
+        var matchId = UUID.randomUUID();
+
+        assertThatThrownBy(() -> attendanceService.findByMatchId(matchId))
+                .isInstanceOf(MatchNotFoundException.class);
+    }
+
+    @Test
+    void shouldRejectFindGuestsForUnknownMatch() {
+        var matchId = UUID.randomUUID();
+
+        assertThatThrownBy(() -> attendanceService.findGuestsByMatchId(matchId))
+                .isInstanceOf(MatchNotFoundException.class);
+    }
+
+    @Test
+    void shouldRejectCountAttendeesForUnknownMatch() {
+        var matchId = UUID.randomUUID();
+
+        assertThatThrownBy(() -> attendanceService.countAttendees(matchId))
+                .isInstanceOf(MatchNotFoundException.class);
+    }
+
+    @Test
+    void shouldAllowReadsForCancelledMatch() {
+        var matchId = createMatch();
+        attendanceService.vote(new VoteCommand(matchId, UUID.randomUUID(), AttendanceStatus.GOING));
+        matchService.cancel(matchId, "not enough players");
+
+        assertThat(attendanceService.findByMatchId(matchId)).hasSize(1);
+        assertThat(attendanceService.countAttendees(matchId)).isEqualTo(1);
+    }
+
+    @Test
     void shouldFindAllAttendancesForMatch() {
         var matchId = createMatch();
         var otherMatchId = createMatch();

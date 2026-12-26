@@ -4,6 +4,7 @@ import com.footballsquad.attendance.internal.AttendanceEntity;
 import com.footballsquad.attendance.internal.AttendanceRepository;
 import com.footballsquad.attendance.internal.GuestEntity;
 import com.footballsquad.attendance.internal.GuestRepository;
+import com.footballsquad.match.Match;
 import com.footballsquad.match.MatchNotFoundException;
 import com.footballsquad.match.MatchService;
 import com.footballsquad.match.MatchStatus;
@@ -44,39 +45,18 @@ public class AttendanceService {
 
         requireOpenMatch(command.matchId(), CannotVoteOnCancelledMatchException::new);
 
-        var existing = attendanceRepository.findByMatchIdAndPlayerId(
+        var attendance = attendanceRepository.upsert(
                 command.matchId(),
-                command.playerId()
+                command.playerId(),
+                command.status()
         );
-
-        Attendance result;
-        if (existing.isPresent()) {
-            var entity = existing.get();
-            entity.setStatus(command.status());
-            attendanceRepository.saveAndFlush(entity);
-            result = new Attendance(
-                    entity.getId(),
-                    command.matchId(),
-                    command.playerId(),
-                    command.status()
-            );
-        } else {
-            var attendance = new Attendance(
-                    UUID.randomUUID(),
-                    command.matchId(),
-                    command.playerId(),
-                    command.status()
-            );
-            result = attendanceRepository.upsert(attendance);
-        }
-
         publishAfterCommit(() -> publisher.publishEvent(new AttendanceChangedEvent(
-                result.id(),
-                result.matchId(),
-                result.playerId(),
-                result.status()
+                attendance.id(),
+                attendance.matchId(),
+                attendance.playerId(),
+                attendance.status()
         )));
-        return result;
+        return attendance;
     }
 
     @Transactional
@@ -108,6 +88,10 @@ public class AttendanceService {
         var entity = guestRepository.findById(guestId)
                 .orElseThrow(() -> new GuestNotFoundException(guestId));
         var matchId = entity.getMatchId();
+        var match = requireMatchExists(matchId);
+        if (match.status() == MatchStatus.CANCELLED) {
+            throw new CannotRemoveGuestFromCancelledMatchException(matchId);
+        }
         guestRepository.deleteById(guestId);
         guestRepository.flush();
         publishAfterCommit(() -> publisher.publishEvent(new GuestRemovedEvent(guestId, matchId)));
@@ -115,6 +99,7 @@ public class AttendanceService {
 
     @Transactional(readOnly = true)
     public List<Attendance> findByMatchId(UUID matchId) {
+        requireMatchExists(matchId);
         return attendanceRepository.findAllByMatchId(matchId).stream()
                 .map(AttendanceEntity::toDomain)
                 .toList();
@@ -122,6 +107,7 @@ public class AttendanceService {
 
     @Transactional(readOnly = true)
     public List<Guest> findGuestsByMatchId(UUID matchId) {
+        requireMatchExists(matchId);
         return guestRepository.findAllByMatchId(matchId).stream()
                 .map(GuestEntity::toDomain)
                 .toList();
@@ -129,16 +115,20 @@ public class AttendanceService {
 
     @Transactional(readOnly = true)
     public int countAttendees(UUID matchId) {
-        var going = attendanceRepository.findAllByMatchId(matchId).stream()
-                .filter(entity -> entity.getStatus() == AttendanceStatus.GOING)
-                .count();
-        var guests = guestRepository.findAllByMatchId(matchId).size();
-        return Math.toIntExact(going + guests);
+        requireMatchExists(matchId);
+        return Math.toIntExact(
+                attendanceRepository.countByMatchIdAndStatus(matchId, AttendanceStatus.GOING)
+                        + guestRepository.countByMatchId(matchId)
+        );
+    }
+
+    private Match requireMatchExists(UUID matchId) {
+        return matchService.findById(matchId)
+                .orElseThrow(() -> new MatchNotFoundException(matchId));
     }
 
     private void requireOpenMatch(UUID matchId, Function<UUID, RuntimeException> cancelledFactory) {
-        var match = matchService.findById(matchId)
-                .orElseThrow(() -> new MatchNotFoundException(matchId));
+        var match = requireMatchExists(matchId);
         if (match.status() == MatchStatus.CANCELLED) {
             throw cancelledFactory.apply(matchId);
         }

@@ -8,4 +8,6 @@ import java.util.UUID;
 public interface GuestRepository extends JpaRepository<GuestEntity, UUID> {
 
     List<GuestEntity> findAllByMatchId(UUID matchId);
+
+    long countByMatchId(UUID matchId);
 }

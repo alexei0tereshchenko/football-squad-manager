@@ -24,12 +24,12 @@ class AttendanceUpsertRepositoryImpl implements AttendanceUpsertRepository {
     }
 
     @Override
-    public Attendance upsert(Attendance attendance) {
+    public Attendance upsert(UUID matchId, UUID playerId, AttendanceStatus status) {
         return jdbcClient.sql(UPSERT_SQL)
-                .param("id", attendance.id())
-                .param("matchId", attendance.matchId())
-                .param("playerId", attendance.playerId())
-                .param("status", attendance.status().name())
+                .param("id", UUID.randomUUID())
+                .param("matchId", matchId)
+                .param("playerId", playerId)
+                .param("status", status.name())
                 .query((resultSet, rowNum) -> new Attendance(
                         resultSet.getObject("id", UUID.class),
                         resultSet.getObject("match_id", UUID.class),
