@@ -180,6 +180,43 @@ class TelegramBotTest {
     }
 
     @Test
+    void onUpdateReceivedAnswersCallbackWithoutUserAndSkipsWizard() {
+        var bot = new CapturingTelegramBot(commandHandler, wizard);
+        var callbackQuery = new CallbackQuery();
+        callbackQuery.setId("cb-1");
+        callbackQuery.setMessage(Message.builder()
+                .messageId(1)
+                .chat(Chat.builder().id(123L).type("private").build())
+                .text("wizard")
+                .build());
+        callbackQuery.setData("wizard:date:2026-12-25");
+        var update = new Update();
+        update.setUpdateId(1);
+        update.setCallbackQuery(callbackQuery);
+
+        assertThatCode(() -> bot.onUpdateReceived(update)).doesNotThrowAnyException();
+
+        verifyNoInteractions(wizard, commandHandler);
+        assertThat(bot.sentMessages()).isEmpty();
+        assertThat(bot.answeredCallbackIds()).containsExactly("cb-1");
+        assertThat(bot.answeredCallbackTexts()).containsExactly((String) null);
+    }
+
+    @Test
+    void onUpdateReceivedDoesNotCancelWizardOnUnknownCommand() {
+        when(commandHandler.handle("/foo", 123L)).thenReturn(Optional.empty());
+        var bot = new CapturingTelegramBot(commandHandler, wizard);
+
+        bot.onUpdateReceived(textUpdate("/foo", 123L, 42L));
+
+        verify(wizard, never()).cancelSilently(42L, 123L, bot);
+        verify(wizard, never()).cancel(42L, 123L, bot);
+        verify(wizard, never()).handleText(42L, 123L, "/foo", bot);
+        verify(commandHandler).handle("/foo", 123L);
+        assertThat(bot.sentMessages()).isEmpty();
+    }
+
+    @Test
     void onUpdateReceivedIgnoresCancelAddressedToAnotherBot() {
         var bot = new CapturingTelegramBot(commandHandler, wizard);
 
@@ -338,7 +375,9 @@ class TelegramBotTest {
         assertThat(sent.getText()).isEqualTo("reply here");
         assertThat(sent.getReplyToMessageId()).isEqualTo(42);
         assertThat(sent.getReplyMarkup()).isInstanceOf(ForceReplyKeyboard.class);
-        assertThat(((ForceReplyKeyboard) sent.getReplyMarkup()).getSelective()).isTrue();
+        var markup = (ForceReplyKeyboard) sent.getReplyMarkup();
+        assertThat(markup.getForceReply()).isTrue();
+        assertThat(markup.getSelective()).isTrue();
     }
 
     @Test

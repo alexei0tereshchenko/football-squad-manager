@@ -121,20 +121,21 @@ public class TelegramBot implements SpringLongPollingBot, LongPollingUpdateConsu
             var parsed = TelegramCommandParser.parse(text, botUsername);
             if (parsed.isPresent()) {
                 var command = parsed.get();
-                if ("/create_match".equals(command.name())) {
+                var name = command.name();
+                if ("/cancel".equals(name)) {
+                    wizard.cancel(userId, chatId, this);
+                    return;
+                }
+                boolean isFlowStartingCommand = "/start".equals(name) || "/create_match".equals(name);
+                if (isFlowStartingCommand) {
                     wizard.cancelSilently(userId, chatId, this);
-                    if (command.args().isBlank()) {
+                    if ("/create_match".equals(name) && command.args().isBlank()) {
                         wizard.start(userId, chatId, message.getMessageId(), this);
                     } else {
                         delegateToCommandHandler(text, chatId);
                     }
                     return;
                 }
-                if ("/cancel".equals(command.name())) {
-                    wizard.cancel(userId, chatId, this);
-                    return;
-                }
-                wizard.cancelSilently(userId, chatId, this);
                 delegateToCommandHandler(text, chatId);
                 return;
             }
@@ -175,6 +176,7 @@ public class TelegramBot implements SpringLongPollingBot, LongPollingUpdateConsu
         var userId = callbackQuery.getFrom() != null ? callbackQuery.getFrom().getId() : null;
         if (userId == null) {
             log.debug("Ignoring Telegram callback query {} without user", callbackQueryId);
+            answerCallbackQuery(callbackQueryId, null);
             return;
         }
         if (!authorization.isAllowed(chatId, userId)) {
@@ -234,7 +236,8 @@ public class TelegramBot implements SpringLongPollingBot, LongPollingUpdateConsu
     public int sendForceReply(long chatId, String text, Integer replyToMessageId) {
         try {
             var sendMessage = new SendMessage(String.valueOf(chatId), text);
-            sendMessage.setReplyMarkup(ForceReplyKeyboard.builder().selective(true).build());
+            sendMessage.setReplyMarkup(
+                    ForceReplyKeyboard.builder().forceReply(true).selective(true).build());
             if (replyToMessageId != null) {
                 sendMessage.setReplyToMessageId(replyToMessageId);
             }
