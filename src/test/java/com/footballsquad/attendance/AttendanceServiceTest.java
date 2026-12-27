@@ -9,6 +9,7 @@ import com.footballsquad.match.Match;
 import com.footballsquad.match.MatchNotFoundException;
 import com.footballsquad.match.MatchService;
 import com.footballsquad.match.MatchStatus;
+import org.hibernate.exception.ConstraintViolationException;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.TestConfiguration;
@@ -20,6 +21,7 @@ import org.springframework.modulith.events.ApplicationModuleListener;
 import org.springframework.modulith.test.ApplicationModuleTest;
 import org.springframework.modulith.test.Scenario;
 
+import java.sql.SQLException;
 import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Optional;
@@ -192,6 +194,23 @@ class AttendanceServiceTest {
                         + " for match " + matchId);
 
         assertThat(attendanceService.findGuestsByMatchId(matchId)).hasSize(1);
+    }
+
+    @Test
+    void shouldRejectDuplicateGuestNameCaseInsensitivelyAndKeepOriginalDisplayName() {
+        var matchId = createMatch();
+        var inviterPlayerId = UUID.randomUUID();
+        attendanceService.addGuest(new AddGuestCommand(matchId, inviterPlayerId, "Alex"));
+
+        assertThatThrownBy(() -> attendanceService.addGuest(
+                new AddGuestCommand(matchId, inviterPlayerId, "  alex  ")))
+                .isInstanceOf(DuplicateGuestException.class)
+                .hasMessage("Guest 'alex' already added by inviter " + inviterPlayerId
+                        + " for match " + matchId);
+
+        var guests = attendanceService.findGuestsByMatchId(matchId);
+        assertThat(guests).hasSize(1);
+        assertThat(guests.get(0).name()).isEqualTo("Alex");
     }
 
     @Test
@@ -451,6 +470,135 @@ class AttendanceServiceTest {
                 .isNotInstanceOf(DataIntegrityViolationException.class)
                 .hasMessage("Failed to persist attendance vote for match: " + matchId)
                 .hasCause(failure);
+        verifyNoInteractions(publisher);
+    }
+
+    @Test
+    void shouldDetectDuplicateGuestFromConstraintViolationConstraintName() {
+        var attendanceRepository = mock(AttendanceRepository.class);
+        var guestRepository = mock(GuestRepository.class);
+        var matchService = mock(MatchService.class);
+        var publisher = mock(ApplicationEventPublisher.class);
+        var service = new AttendanceService(
+                attendanceRepository, guestRepository, matchService, publisher);
+        var matchId = UUID.randomUUID();
+        var inviterPlayerId = UUID.randomUUID();
+        when(matchService.lockById(matchId)).thenReturn(Optional.of(scheduledMatch(matchId)));
+        var failure = new DataIntegrityViolationException(
+                "could not execute statement",
+                new ConstraintViolationException(
+                        "could not execute statement",
+                        new SQLException("opaque database error"),
+                        "uq_guests_match_inviter_name_lower"));
+        when(guestRepository.saveAndFlush(any())).thenThrow(failure);
+
+        assertThatThrownBy(() -> service.addGuest(
+                new AddGuestCommand(matchId, inviterPlayerId, "Alex")))
+                .isInstanceOf(DuplicateGuestException.class)
+                .hasMessage("Guest 'Alex' already added by inviter " + inviterPlayerId
+                        + " for match " + matchId);
+        verifyNoInteractions(publisher);
+    }
+
+    @Test
+    void shouldDetectDuplicateGuestFromLegacyConstraintName() {
+        var attendanceRepository = mock(AttendanceRepository.class);
+        var guestRepository = mock(GuestRepository.class);
+        var matchService = mock(MatchService.class);
+        var publisher = mock(ApplicationEventPublisher.class);
+        var service = new AttendanceService(
+                attendanceRepository, guestRepository, matchService, publisher);
+        var matchId = UUID.randomUUID();
+        var inviterPlayerId = UUID.randomUUID();
+        when(matchService.lockById(matchId)).thenReturn(Optional.of(scheduledMatch(matchId)));
+        var failure = new DataIntegrityViolationException(
+                "could not execute statement",
+                new SQLException(
+                        "ERROR: duplicate key value violates unique constraint "
+                                + "\"uq_guests_match_inviter_name\"",
+                        "23505"));
+        when(guestRepository.saveAndFlush(any())).thenThrow(failure);
+
+        assertThatThrownBy(() -> service.addGuest(
+                new AddGuestCommand(matchId, inviterPlayerId, "Alex")))
+                .isInstanceOf(DuplicateGuestException.class);
+        verifyNoInteractions(publisher);
+    }
+
+    @Test
+    void shouldDetectDuplicateGuestFromSqlStateUniqueViolation() {
+        var attendanceRepository = mock(AttendanceRepository.class);
+        var guestRepository = mock(GuestRepository.class);
+        var matchService = mock(MatchService.class);
+        var publisher = mock(ApplicationEventPublisher.class);
+        var service = new AttendanceService(
+                attendanceRepository, guestRepository, matchService, publisher);
+        var matchId = UUID.randomUUID();
+        var inviterPlayerId = UUID.randomUUID();
+        when(matchService.lockById(matchId)).thenReturn(Optional.of(scheduledMatch(matchId)));
+        var failure = new DataIntegrityViolationException(
+                "could not execute statement",
+                new SQLException(
+                        "ERROR: duplicate key value violates unique constraint "
+                                + "\"uq_guests_match_inviter_name_lower\"",
+                        "23505"));
+        when(guestRepository.saveAndFlush(any())).thenThrow(failure);
+
+        assertThatThrownBy(() -> service.addGuest(
+                new AddGuestCommand(matchId, inviterPlayerId, "Alex")))
+                .isInstanceOf(DuplicateGuestException.class);
+        verifyNoInteractions(publisher);
+    }
+
+    @Test
+    void shouldFallBackToGenericPersistenceErrorForUnrecognizedUniqueViolation() {
+        var attendanceRepository = mock(AttendanceRepository.class);
+        var guestRepository = mock(GuestRepository.class);
+        var matchService = mock(MatchService.class);
+        var publisher = mock(ApplicationEventPublisher.class);
+        var service = new AttendanceService(
+                attendanceRepository, guestRepository, matchService, publisher);
+        var matchId = UUID.randomUUID();
+        var inviterPlayerId = UUID.randomUUID();
+        when(matchService.lockById(matchId)).thenReturn(Optional.of(scheduledMatch(matchId)));
+        var failure = new DataIntegrityViolationException(
+                "could not execute statement",
+                new SQLException("duplicate key value violates unique constraint", "23505"));
+        when(guestRepository.saveAndFlush(any())).thenThrow(failure);
+
+        assertThatThrownBy(() -> service.addGuest(
+                new AddGuestCommand(matchId, inviterPlayerId, "Alex")))
+                .isInstanceOf(AttendancePersistenceException.class)
+                .isNotInstanceOf(DuplicateGuestException.class)
+                .hasMessage("Failed to persist attendance guest for match: " + matchId
+                        + ", inviter: " + inviterPlayerId
+                        + ", name: Alex")
+                .hasCause(failure);
+        verifyNoInteractions(publisher);
+    }
+
+    @Test
+    void shouldNotTreatUnrelatedConstraintViolationAsDuplicateGuest() {
+        var attendanceRepository = mock(AttendanceRepository.class);
+        var guestRepository = mock(GuestRepository.class);
+        var matchService = mock(MatchService.class);
+        var publisher = mock(ApplicationEventPublisher.class);
+        var service = new AttendanceService(
+                attendanceRepository, guestRepository, matchService, publisher);
+        var matchId = UUID.randomUUID();
+        when(matchService.lockById(matchId)).thenReturn(Optional.of(scheduledMatch(matchId)));
+        var failure = new DataIntegrityViolationException(
+                "could not execute statement",
+                new ConstraintViolationException(
+                        "could not execute statement",
+                        new SQLException("opaque database error"),
+                        "uq_some_other_constraint"));
+        when(guestRepository.saveAndFlush(any())).thenThrow(failure);
+
+        assertThatThrownBy(() -> service.addGuest(
+                new AddGuestCommand(matchId, UUID.randomUUID(), "Alex")))
+                .isInstanceOf(AttendancePersistenceException.class)
+                .hasMessageContaining("Failed to persist attendance guest for match: " + matchId);
         verifyNoInteractions(publisher);
     }
 

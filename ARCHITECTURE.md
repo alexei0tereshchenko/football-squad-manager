@@ -162,8 +162,10 @@ Attendance rules:
 - Write methods of `attendance` (`vote`, `addGuest`, `removeGuest`) acquire a pessimistic write lock
   on the match row via `MatchService.lockById(...)`. `MatchService.cancel` acquires the same lock, so
   cancellation and attendance mutations serialize per match. Reads do not lock.
-- Guests are unique per `(match_id, inviter_player_id, name)`: duplicate submissions by the same
-  inviter return `DuplicateGuestException`. `attendances.match_id` and `guests.match_id` have FK
+- Guest name uniqueness is case-insensitive via the `lower(name)` unique index
+  `uq_guests_match_inviter_name_lower` added in `V8__guests_case_insensitive_unique.sql`:
+  duplicate submissions by the same inviter return `DuplicateGuestException`; the stored display
+  name keeps the trimmed original case. `attendances.match_id` and `guests.match_id` have FK
   constraints to `matches(id)` ON DELETE CASCADE. Player references (`player_id`,
   `inviter_player_id`) have no FK constraints and are not validated by `attendance` by design.
 - Read methods of attendance (`findByMatchId`, `findGuestsByMatchId`, `countAttendees`) throw
@@ -225,8 +227,10 @@ Schema is managed by Flyway; migrations live in src/main/resources/db/migration.
 `matches`, `ratings`, `squads`, `squad_team_a_players`, `squad_team_b_players`, `attendances`,
 and `guests` tables are created by Flyway (`V1__create_player_table.sql`,
 `V2__create_matches_table.sql`, `V4__create_ratings_table.sql`, `V5__create_squads_tables.sql`,
-`V6__create_attendance_tables.sql`, `V7__attendance_constraints.sql`; the latter adds guest
-uniqueness and the `match_id` foreign key with `ON DELETE CASCADE`).
+`V6__create_attendance_tables.sql`, `V7__attendance_constraints.sql`,
+`V8__guests_case_insensitive_unique.sql`; V7 adds the `match_id` foreign keys with
+`ON DELETE CASCADE` and the initial guest uniqueness constraint, and V8 replaces that constraint
+with the case-insensitive unique index `uq_guests_match_inviter_name_lower` on `lower(name)`).
 
 Hibernate ddl-auto must not be used as the schema source of truth.
 

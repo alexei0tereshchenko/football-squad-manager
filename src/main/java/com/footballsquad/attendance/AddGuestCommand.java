@@ -12,5 +12,8 @@ public record AddGuestCommand(
         Objects.requireNonNull(matchId, "matchId must not be null");
         Objects.requireNonNull(inviterPlayerId, "inviterPlayerId must not be null");
         Objects.requireNonNull(name, "name must not be null");
+        if (name.isBlank()) {
+            throw new IllegalArgumentException("name must not be blank");
+        }
     }
 }

@@ -75,6 +75,7 @@ class AttendanceConcurrencyTest {
         var events = awaitEvents(2);
         assertThat(events).hasSize(2);
         assertThat(events).allSatisfy(event -> {
+            assertThat(event.attendanceId()).isEqualTo(persisted.id());
             assertThat(event.matchId()).isEqualTo(matchId);
             assertThat(event.playerId()).isEqualTo(playerId);
             assertThat(event.status()).isIn(AttendanceStatus.GOING, AttendanceStatus.NOT_GOING);

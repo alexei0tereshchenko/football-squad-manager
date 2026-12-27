@@ -8,6 +8,7 @@ import com.footballsquad.match.Match;
 import com.footballsquad.match.MatchNotFoundException;
 import com.footballsquad.match.MatchService;
 import com.footballsquad.match.MatchStatus;
+import org.hibernate.exception.ConstraintViolationException;
 import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.stereotype.Service;
@@ -15,6 +16,7 @@ import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionSynchronization;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 
+import java.sql.SQLException;
 import java.util.List;
 import java.util.Locale;
 import java.util.Objects;
@@ -24,7 +26,10 @@ import java.util.function.Function;
 @Service
 public class AttendanceService {
 
-    private static final String GUEST_UNIQUE_CONSTRAINT = "uq_guests_match_inviter_name";
+    private static final String GUEST_UNIQUE_CONSTRAINT =
+            "uq_guests_match_inviter_name_lower";
+    private static final String LEGACY_GUEST_UNIQUE_CONSTRAINT =
+            "uq_guests_match_inviter_name";
 
     private final AttendanceRepository attendanceRepository;
     private final GuestRepository guestRepository;
@@ -179,13 +184,42 @@ public class AttendanceService {
 
     private static boolean isDuplicateGuestViolation(Throwable throwable) {
         for (Throwable cause = throwable; cause != null; cause = cause.getCause()) {
-            var message = cause.getMessage();
-            if (message != null
-                    && message.toLowerCase(Locale.ROOT).contains(GUEST_UNIQUE_CONSTRAINT)) {
+            if (cause instanceof ConstraintViolationException constraintViolation
+                    && isGuestUniqueConstraintName(constraintViolation.getConstraintName())) {
+                return true;
+            }
+        }
+        for (Throwable cause = throwable; cause != null; cause = cause.getCause()) {
+            if (cause instanceof SQLException sqlException
+                    && "23505".equals(sqlException.getSQLState())
+                    && containsGuestConstraintName(sqlException.getMessage())) {
+                return true;
+            }
+        }
+        for (Throwable cause = throwable; cause != null; cause = cause.getCause()) {
+            if (containsGuestConstraintName(cause.getMessage())) {
                 return true;
             }
         }
         return false;
+    }
+
+    private static boolean isGuestUniqueConstraintName(String name) {
+        if (name == null) {
+            return false;
+        }
+        var normalized = name.toLowerCase(Locale.ROOT);
+        return GUEST_UNIQUE_CONSTRAINT.equals(normalized)
+                || LEGACY_GUEST_UNIQUE_CONSTRAINT.equals(normalized);
+    }
+
+    private static boolean containsGuestConstraintName(String message) {
+        if (message == null) {
+            return false;
+        }
+        var normalized = message.toLowerCase(Locale.ROOT);
+        return normalized.contains(GUEST_UNIQUE_CONSTRAINT)
+                || normalized.contains(LEGACY_GUEST_UNIQUE_CONSTRAINT);
     }
 
     private void publishAfterCommit(Runnable action) {
