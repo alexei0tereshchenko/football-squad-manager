@@ -53,10 +53,6 @@ public class AttendanceEntity {
         return new Attendance(id, matchId, playerId, status);
     }
 
-    public void setStatus(AttendanceStatus status) {
-        this.status = Objects.requireNonNull(status, "status must not be null");
-    }
-
     public UUID getId() {
         return id;
     }

@@ -58,6 +58,27 @@ class AttendanceServiceTest {
     }
 
     @Test
+    void shouldRejectNullVoteCommand() {
+        assertThatThrownBy(() -> attendanceService.vote(null))
+                .isInstanceOf(NullPointerException.class)
+                .hasMessage("command must not be null");
+    }
+
+    @Test
+    void shouldRejectNullAddGuestCommand() {
+        assertThatThrownBy(() -> attendanceService.addGuest(null))
+                .isInstanceOf(NullPointerException.class)
+                .hasMessage("command must not be null");
+    }
+
+    @Test
+    void shouldRejectNullGuestIdForRemoval() {
+        assertThatThrownBy(() -> attendanceService.removeGuest(null))
+                .isInstanceOf(NullPointerException.class)
+                .hasMessage("guestId must not be null");
+    }
+
+    @Test
     void shouldVoteCreateAttendanceAndPublishEvent(Scenario scenario) {
         var matchId = createMatch();
         var playerId = UUID.randomUUID();

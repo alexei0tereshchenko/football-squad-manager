@@ -14,7 +14,7 @@ public interface GuestRepository extends JpaRepository<GuestEntity, UUID> {
 
     long countByMatchId(UUID matchId);
 
-    @Modifying(clearAutomatically = true, flushAutomatically = true)
+    @Modifying(flushAutomatically = true)
     @Query("delete from GuestEntity g where g.id = :id")
     int deleteByIdReturningCount(@Param("id") UUID id);
 }
