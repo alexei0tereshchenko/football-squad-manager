@@ -145,6 +145,123 @@ class AttendanceConcurrencyTest {
     }
 
     @Test
+    void shouldSerializeAddGuestAndCancelWithoutLeakingPersistenceExceptions() throws Exception {
+        // Both operations lock the match row, so cancellation and guest addition serialize.
+        // If addGuest wins it commits before cancellation and remains readable; if cancel
+        // wins, addGuest rejects the cancelled match and persists nothing.
+        var matchId = matchService.create(
+                new CreateMatchCommand(LocalDateTime.now().plusDays(1), "Pitch 1", 10)).id();
+        var inviterPlayerId = UUID.randomUUID();
+        var command = new AddGuestCommand(matchId, inviterPlayerId, "Alex");
+        var bothReady = new CountDownLatch(2);
+
+        Guest guestResult = null;
+        Throwable addGuestFailure = null;
+        try (var executor = Executors.newFixedThreadPool(2)) {
+            var addGuest = executor.submit(() -> {
+                bothReady.countDown();
+                if (!bothReady.await(5, TimeUnit.SECONDS)) {
+                    throw new IllegalStateException("Timed out waiting for addGuest and cancel");
+                }
+                return attendanceService.addGuest(command);
+            });
+            var cancel = executor.submit(() -> {
+                bothReady.countDown();
+                if (!bothReady.await(5, TimeUnit.SECONDS)) {
+                    throw new IllegalStateException("Timed out waiting for addGuest and cancel");
+                }
+                matchService.cancel(matchId, "reason");
+                return null;
+            });
+
+            try {
+                guestResult = addGuest.get(10, TimeUnit.SECONDS);
+            } catch (ExecutionException exception) {
+                addGuestFailure = exception.getCause();
+            }
+            assertThatCode(() -> cancel.get(10, TimeUnit.SECONDS))
+                    .doesNotThrowAnyException();
+        }
+
+        var match = matchService.findById(matchId).orElseThrow();
+        assertThat(match.status()).isEqualTo(MatchStatus.CANCELLED);
+        var guests = attendanceService.findGuestsByMatchId(matchId);
+
+        if (addGuestFailure != null) {
+            assertThat(addGuestFailure)
+                    .isInstanceOf(CannotAddGuestToCancelledMatchException.class)
+                    .hasMessage("Cannot add guest to cancelled match: " + matchId)
+                    .isNotInstanceOf(DataIntegrityViolationException.class)
+                    .isNotInstanceOf(AttendancePersistenceException.class);
+            assertThat(guests).isEmpty();
+        } else {
+            assertThat(guestResult).isNotNull();
+            assertThat(guests).hasSize(1);
+            var persisted = guests.get(0);
+            assertThat(persisted.id()).isEqualTo(guestResult.id());
+            assertThat(persisted.matchId()).isEqualTo(matchId);
+            assertThat(persisted.inviterPlayerId()).isEqualTo(inviterPlayerId);
+            assertThat(persisted.name()).isEqualTo("Alex");
+        }
+    }
+
+    @Test
+    void shouldSerializeRemoveGuestAndCancelWithoutLeakingPersistenceExceptions() throws Exception {
+        // Both operations lock the match row, so cancellation and guest removal serialize.
+        // If removeGuest wins, the guest is deleted before cancellation; if cancel wins,
+        // removeGuest rejects the cancelled match and the guest remains.
+        var matchId = matchService.create(
+                new CreateMatchCommand(LocalDateTime.now().plusDays(1), "Pitch 1", 10)).id();
+        var guest = attendanceService.addGuest(
+                new AddGuestCommand(matchId, UUID.randomUUID(), "Alex"));
+        var bothReady = new CountDownLatch(2);
+
+        Throwable removeFailure = null;
+        try (var executor = Executors.newFixedThreadPool(2)) {
+            var remove = executor.submit(() -> {
+                bothReady.countDown();
+                if (!bothReady.await(5, TimeUnit.SECONDS)) {
+                    throw new IllegalStateException("Timed out waiting for removeGuest and cancel");
+                }
+                attendanceService.removeGuest(guest.id());
+                return null;
+            });
+            var cancel = executor.submit(() -> {
+                bothReady.countDown();
+                if (!bothReady.await(5, TimeUnit.SECONDS)) {
+                    throw new IllegalStateException("Timed out waiting for removeGuest and cancel");
+                }
+                matchService.cancel(matchId, "reason");
+                return null;
+            });
+
+            try {
+                remove.get(10, TimeUnit.SECONDS);
+            } catch (ExecutionException exception) {
+                removeFailure = exception.getCause();
+            }
+            assertThatCode(() -> cancel.get(10, TimeUnit.SECONDS))
+                    .doesNotThrowAnyException();
+        }
+
+        var match = matchService.findById(matchId).orElseThrow();
+        assertThat(match.status()).isEqualTo(MatchStatus.CANCELLED);
+        var guests = attendanceService.findGuestsByMatchId(matchId);
+
+        if (removeFailure != null) {
+            assertThat(removeFailure)
+                    .isInstanceOf(CannotRemoveGuestFromCancelledMatchException.class)
+                    .hasMessage("Cannot remove guest from cancelled match: " + matchId)
+                    .isNotInstanceOf(DataIntegrityViolationException.class)
+                    .isNotInstanceOf(AttendancePersistenceException.class);
+            assertThat(guests).hasSize(1);
+            assertThat(guests.get(0).id()).isEqualTo(guest.id());
+        } else {
+            assertThat(guests).isEmpty();
+        }
+    }
+
+    @Test
     void shouldAllowOnlyOneConcurrentDuplicateGuestInsertion() throws Exception {
         var matchId = matchService.create(
                 new CreateMatchCommand(LocalDateTime.now().plusDays(1), "Pitch 1", 10)).id();

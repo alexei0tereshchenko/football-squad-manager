@@ -352,10 +352,15 @@ class AttendanceServiceTest {
     void shouldAllowReadsForCancelledMatch() {
         var matchId = createMatch();
         attendanceService.vote(new VoteCommand(matchId, UUID.randomUUID(), AttendanceStatus.GOING));
+        attendanceService.addGuest(new AddGuestCommand(matchId, UUID.randomUUID(), "Alex"));
         matchService.cancel(matchId, "not enough players");
 
         assertThat(attendanceService.findByMatchId(matchId)).hasSize(1);
-        assertThat(attendanceService.countAttendees(matchId)).isEqualTo(1);
+        assertThat(attendanceService.findGuestsByMatchId(matchId))
+                .hasSize(1)
+                .extracting(Guest::name)
+                .containsExactly("Alex");
+        assertThat(attendanceService.countAttendees(matchId)).isEqualTo(2);
     }
 
     @Test
