@@ -365,6 +365,27 @@ class AttendanceServiceTest {
     }
 
     @Test
+    void shouldRejectNullMatchIdForFindAttendances() {
+        assertThatThrownBy(() -> attendanceService.findByMatchId(null))
+                .isInstanceOf(NullPointerException.class)
+                .hasMessage("matchId must not be null");
+    }
+
+    @Test
+    void shouldRejectNullMatchIdForFindGuests() {
+        assertThatThrownBy(() -> attendanceService.findGuestsByMatchId(null))
+                .isInstanceOf(NullPointerException.class)
+                .hasMessage("matchId must not be null");
+    }
+
+    @Test
+    void shouldRejectNullMatchIdForCountAttendees() {
+        assertThatThrownBy(() -> attendanceService.countAttendees(null))
+                .isInstanceOf(NullPointerException.class)
+                .hasMessage("matchId must not be null");
+    }
+
+    @Test
     void shouldRejectFindAttendancesForUnknownMatch() {
         var matchId = UUID.randomUUID();
 

@@ -142,6 +142,7 @@ public class AttendanceService {
 
     @Transactional(readOnly = true)
     public List<Attendance> findByMatchId(UUID matchId) {
+        Objects.requireNonNull(matchId, "matchId must not be null");
         requireMatchExists(matchId);
         return attendanceRepository.findAllByMatchId(matchId).stream()
                 .map(AttendanceEntity::toDomain)
@@ -150,6 +151,7 @@ public class AttendanceService {
 
     @Transactional(readOnly = true)
     public List<Guest> findGuestsByMatchId(UUID matchId) {
+        Objects.requireNonNull(matchId, "matchId must not be null");
         requireMatchExists(matchId);
         return guestRepository.findAllByMatchId(matchId).stream()
                 .map(GuestEntity::toDomain)
@@ -158,6 +160,7 @@ public class AttendanceService {
 
     @Transactional(readOnly = true)
     public int countAttendees(UUID matchId) {
+        Objects.requireNonNull(matchId, "matchId must not be null");
         requireMatchExists(matchId);
         return Math.toIntExact(
                 attendanceRepository.countByMatchIdAndStatus(matchId, AttendanceStatus.GOING)
