@@ -61,6 +61,21 @@ class MatchServiceTest {
     }
 
     @Test
+    void shouldLockExistingMatchAndReturnEmptyForUnknownMatch() {
+        var created = matchService.create(
+                new CreateMatchCommand(LocalDateTime.now().plusDays(1), "Pitch 1", 10));
+
+        var locked = matchService.lockById(created.id());
+        assertThat(locked).isPresent();
+        assertThat(locked.get().id()).isEqualTo(created.id());
+        assertThat(locked.get().status()).isEqualTo(MatchStatus.SCHEDULED);
+        assertThat(matchService.lockById(UUID.randomUUID())).isEmpty();
+        assertThatThrownBy(() -> matchService.lockById(null))
+                .isInstanceOf(NullPointerException.class)
+                .hasMessageContaining("matchId");
+    }
+
+    @Test
     void shouldCancelMatchAndPublishEvent(Scenario scenario) {
         var created = matchService.create(
                 new CreateMatchCommand(LocalDateTime.now().plusDays(1), null, null));

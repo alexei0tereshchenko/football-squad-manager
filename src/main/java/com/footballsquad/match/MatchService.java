@@ -51,7 +51,7 @@ public class MatchService {
 
     @Transactional
     public void cancel(UUID id, String reason) {
-        var entity = repository.findById(id)
+        var entity = repository.findByIdForUpdate(id)
                 .orElseThrow(() -> new MatchNotFoundException(id));
         var match = entity.toDomain();
         if (match.status() == MatchStatus.CANCELLED) {
@@ -110,6 +110,18 @@ public class MatchService {
         } else {
             action.run();
         }
+    }
+
+    /**
+     * Loads the match with a pessimistic write lock (SELECT ... FOR UPDATE).
+     * The lock is meaningful only inside the caller's active transaction; callers
+     * must invoke this from a @Transactional boundary (as attendance write paths do).
+     * If no transaction is active, the lock is released immediately after the statement.
+     */
+    @Transactional
+    public Optional<Match> lockById(UUID matchId) {
+        Objects.requireNonNull(matchId, "matchId must not be null");
+        return repository.findByIdForUpdate(matchId).map(MatchEntity::toDomain);
     }
 
     @Transactional(readOnly = true)

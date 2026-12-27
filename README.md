@@ -31,6 +31,9 @@ It is also an engineering playground for patterns that matter at scale: **idempo
 - `squad` module is implemented: one squad per match with balanced team assignment based on ratings
   (outfield average, else goalkeeping average, else default 5.0), `SquadCreatedEvent`, Flyway-managed
   schema.
+- `attendance` module is implemented (domain service; bot integration pending): per-match attendance
+  votes (`GOING` / `NOT_GOING`) and guests with tracked inviter, `AttendanceChangedEvent`,
+  `GuestAddedEvent`, `GuestRemovedEvent`, Flyway-managed schema.
 - `telegram` module is partially implemented: long polling bot with `/start` and `/create_match`
   commands.
 - CI builds and tests the project and publishes a Docker image to GHCR.
@@ -55,6 +58,8 @@ It is also an engineering playground for patterns that matter at scale: **idempo
 - **Balanced squad assignment** — one squad per match, splitting players into teams whose sizes
   differ by at most one, based on outfield average ratings, else goalkeeping average ratings, else
   a default rating of 5.0.
+- **Attendance votes and guests** — players vote `GOING` or `NOT_GOING` per match; guests can be
+  added to a match with the inviter tracked. Guests are not rated and do not vote.
 - **Telegram bot commands (partial)** - long polling bot with `/start` and `/create_match`. Running
   `/create_match` without arguments starts an interactive wizard with inline date/time buttons and text
   prompts for location and max players; `/create_match` with arguments uses the one-shot command parser.
@@ -117,6 +122,7 @@ com.footballsquad
 ├── rating/     # Implemented
 ├── match/      # Implemented
 ├── squad/      # Implemented
+├── attendance/ # Implemented (bot integration pending)
 ├── telegram/   # Partially implemented
 ├── storage/    # Planned
 ├── sharding/   # Planned / deferred
