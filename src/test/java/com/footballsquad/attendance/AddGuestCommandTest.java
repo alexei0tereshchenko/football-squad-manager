@@ -48,4 +48,21 @@ class AddGuestCommandTest {
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessage("name must not be blank");
     }
+
+    @Test
+    void shouldTrimName() {
+        var command = new AddGuestCommand(matchId, inviterPlayerId, "  Alex  ");
+
+        assertThat(command.name()).isEqualTo("Alex");
+    }
+
+    @Test
+    void shouldRejectNameExceedingMaxLength() {
+        assertThat(new AddGuestCommand(matchId, inviterPlayerId, "a".repeat(255)).name())
+                .hasSize(255);
+        assertThatThrownBy(() -> new AddGuestCommand(
+                matchId, inviterPlayerId, "a".repeat(256)))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessage("name must not exceed 255 characters");
+    }
 }

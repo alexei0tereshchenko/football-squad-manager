@@ -310,6 +310,59 @@ class AttendanceConcurrencyTest {
         assertThat(persisted.name()).isEqualTo("Alex");
     }
 
+    @Test
+    void shouldAllowOnlyOneConcurrentCaseInsensitiveDuplicateGuestInsertion() throws Exception {
+        var matchId = matchService.create(
+                new CreateMatchCommand(LocalDateTime.now().plusDays(1), "Pitch 1", 10)).id();
+        var inviterPlayerId = UUID.randomUUID();
+        var firstCommand = new AddGuestCommand(matchId, inviterPlayerId, "Alex");
+        var secondCommand = new AddGuestCommand(matchId, inviterPlayerId, "alex");
+        var bothReady = new CountDownLatch(2);
+        var successes = new ArrayList<Guest>();
+        var failures = new ArrayList<Throwable>();
+
+        try (var executor = Executors.newFixedThreadPool(2)) {
+            var first = executor.submit(addGuestTask(firstCommand, bothReady));
+            var second = executor.submit(addGuestTask(secondCommand, bothReady));
+
+            for (var future : List.of(first, second)) {
+                try {
+                    successes.add(future.get(10, TimeUnit.SECONDS));
+                } catch (ExecutionException exception) {
+                    failures.add(exception.getCause());
+                }
+            }
+        }
+
+        assertThat(successes).hasSize(1);
+        assertThat(failures).hasSize(1);
+        assertThat(failures.get(0))
+                .isInstanceOf(DuplicateGuestException.class)
+                .hasMessageContaining("already added by inviter " + inviterPlayerId
+                        + " for match " + matchId)
+                .isNotInstanceOf(DataIntegrityViolationException.class)
+                .isNotInstanceOf(AttendancePersistenceException.class);
+
+        var guests = attendanceService.findGuestsByMatchId(matchId);
+        assertThat(guests).hasSize(1);
+        var persisted = guests.get(0);
+        assertThat(persisted.id()).isEqualTo(successes.get(0).id());
+        assertThat(persisted.matchId()).isEqualTo(matchId);
+        assertThat(persisted.inviterPlayerId()).isEqualTo(inviterPlayerId);
+        assertThat(persisted.name()).isEqualTo(successes.get(0).name());
+        assertThat(persisted.name()).isIn("Alex", "alex");
+    }
+
+    private Callable<Guest> addGuestTask(AddGuestCommand command, CountDownLatch bothReady) {
+        return () -> {
+            bothReady.countDown();
+            if (!bothReady.await(5, TimeUnit.SECONDS)) {
+                throw new IllegalStateException("Timed out waiting for concurrent guest additions");
+            }
+            return attendanceService.addGuest(command);
+        };
+    }
+
     private Callable<Attendance> voteTask(
             UUID matchId,
             UUID playerId,
