@@ -305,6 +305,25 @@ class AttendanceServiceTest {
     }
 
     @Test
+    void shouldPropagateMatchNotFoundWhenRemovingGuestForMissingMatch() {
+        var attendanceRepository = mock(AttendanceRepository.class);
+        var guestRepository = mock(GuestRepository.class);
+        var matchService = mock(MatchService.class);
+        var publisher = mock(ApplicationEventPublisher.class);
+        var service = new AttendanceService(
+                attendanceRepository, guestRepository, matchService, publisher);
+        var guest = new Guest(UUID.randomUUID(), UUID.randomUUID(), UUID.randomUUID(), "Alex");
+        when(guestRepository.findById(guest.id()))
+                .thenReturn(Optional.of(GuestEntity.from(guest)));
+        var failure = new MatchNotFoundException(guest.matchId());
+        when(matchService.lockById(guest.matchId())).thenThrow(failure);
+
+        assertThatThrownBy(() -> service.removeGuest(guest.id()))
+                .isSameAs(failure);
+        verifyNoInteractions(publisher);
+    }
+
+    @Test
     void shouldRejectRemoveGuestFromCancelledMatch() {
         var matchId = createMatch();
         var guest = attendanceService.addGuest(

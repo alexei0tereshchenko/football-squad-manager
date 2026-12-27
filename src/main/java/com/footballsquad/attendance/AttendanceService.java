@@ -52,7 +52,9 @@ public class AttendanceService {
     public Attendance vote(VoteCommand command) {
         Objects.requireNonNull(command, "command must not be null");
 
-        requireOpenMatch(command.matchId(), CannotVoteOnCancelledMatchException::new);
+        assertAttendanceWritable(
+                requireLockedMatchExists(command.matchId()),
+                CannotVoteOnCancelledMatchException::new);
 
         Attendance attendance;
         try {
@@ -80,7 +82,9 @@ public class AttendanceService {
     public Guest addGuest(AddGuestCommand command) {
         Objects.requireNonNull(command, "command must not be null");
 
-        requireOpenMatch(command.matchId(), CannotAddGuestToCancelledMatchException::new);
+        assertAttendanceWritable(
+                requireLockedMatchExists(command.matchId()),
+                CannotAddGuestToCancelledMatchException::new);
 
         var guest = new Guest(
                 UUID.randomUUID(),
@@ -122,9 +126,7 @@ public class AttendanceService {
                 .orElseThrow(() -> new GuestNotFoundException(guestId));
         var matchId = guest.getMatchId();
         var match = requireLockedMatchExists(matchId);
-        if (match.status() == MatchStatus.CANCELLED) {
-            throw new CannotRemoveGuestFromCancelledMatchException(matchId);
-        }
+        assertAttendanceWritable(match, CannotRemoveGuestFromCancelledMatchException::new);
         int deleted;
         try {
             deleted = guestRepository.deleteByIdReturningCount(guestId);
@@ -178,10 +180,21 @@ public class AttendanceService {
                 .orElseThrow(() -> new MatchNotFoundException(matchId));
     }
 
-    private void requireOpenMatch(UUID matchId, Function<UUID, RuntimeException> cancelledFactory) {
-        var match = requireLockedMatchExists(matchId);
+    /**
+     * Only SCHEDULED matches are writable. CANCELLED matches use their
+     * operation-specific exception for backward-compatible tests; any future
+     * non-SCHEDULED status (for example FINISHED) is rejected via
+     * {@link AttendanceNotWritableException}.
+     */
+    private void assertAttendanceWritable(
+            Match match,
+            Function<UUID, RuntimeException> cancelledFactory
+    ) {
         if (match.status() == MatchStatus.CANCELLED) {
-            throw cancelledFactory.apply(matchId);
+            throw cancelledFactory.apply(match.id());
+        }
+        if (match.status() != MatchStatus.SCHEDULED) {
+            throw new AttendanceNotWritableException(match.id(), match.status());
         }
     }
 

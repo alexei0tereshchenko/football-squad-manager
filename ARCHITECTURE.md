@@ -171,9 +171,10 @@ Attendance rules:
 - Read methods of attendance (`findByMatchId`, `findGuestsByMatchId`, `countAttendees`) throw
   `MatchNotFoundException` for unknown `matchId`, consistent with write methods. Reads are allowed on
   cancelled matches.
-- Cancelled matches are immutable for attendance: `vote`, `addGuest`, and `removeGuest` all reject
-  cancelled matches (`CannotVoteOnCancelledMatchException`,
-  `CannotAddGuestToCancelledMatchException`, `CannotRemoveGuestFromCancelledMatchException`).
+- Attendance writes are only allowed for `SCHEDULED` matches. `CANCELLED` and any future
+  non-`SCHEDULED` statuses are rejected: cancelled matches use `CannotVoteOnCancelledMatchException`,
+  `CannotAddGuestToCancelledMatchException`, and `CannotRemoveGuestFromCancelledMatchException`;
+  future non-`SCHEDULED` statuses use `AttendanceNotWritableException`.
 - `removeGuest` uses count-based delete; concurrent removal produces one success and one
   `GuestNotFoundException`; only the successful removal publishes `GuestRemovedEvent`.
 - `countAttendees` counts `GOING` attendance rows plus guests for the match via repository count
