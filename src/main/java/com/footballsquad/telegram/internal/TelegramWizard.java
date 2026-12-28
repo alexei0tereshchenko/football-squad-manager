@@ -28,6 +28,7 @@ import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.regex.Pattern;
 
 @Service
 @ConditionalOnProperty(name = "telegram.bot.enabled", havingValue = "true", matchIfMissing = false)
@@ -38,6 +39,7 @@ public class TelegramWizard {
     private static final Duration DRAFT_TTL = Duration.ofMinutes(30);
     private static final DateTimeFormatter DATE_BUTTON_FORMATTER = DateTimeFormatter.ofPattern("dd.MM");
     private static final List<String> TIME_OPTIONS = List.of("18:00", "19:00", "20:00", "21:00", "22:00");
+    private static final Pattern CUSTOM_TIME_PATTERN = Pattern.compile("^(\\d{1,2}):(\\d{1,2})$");
     private static final int ALLOWED_DAYS_AHEAD = 6;
     private static final Set<LocalTime> PRESET_TIMES = Set.of(
             LocalTime.of(18, 0),
@@ -47,6 +49,8 @@ public class TelegramWizard {
             LocalTime.of(22, 0));
 
     private final MatchService matchService;
+    private final TelegramMatchChatService matchChatService;
+    private final TelegramMatchNotificationService notificationService;
     private final MessageSource messages;
     private final Clock clock;
     // In-memory wizard drafts keyed by (chatId, userId), with a 30-minute TTL.
@@ -66,9 +70,15 @@ public class TelegramWizard {
 
     public TelegramWizard(
             MatchService matchService,
+            TelegramMatchChatService matchChatService,
+            TelegramMatchNotificationService notificationService,
             @Qualifier("telegramMessageSource") MessageSource messages,
             Clock clock) {
         this.matchService = Objects.requireNonNull(matchService, "matchService must not be null");
+        this.matchChatService = Objects.requireNonNull(
+                matchChatService, "matchChatService must not be null");
+        this.notificationService = Objects.requireNonNull(
+                notificationService, "notificationService must not be null");
         this.messages = Objects.requireNonNull(messages, "messages must not be null");
         this.clock = Objects.requireNonNull(clock, "clock must not be null");
     }
@@ -158,6 +168,50 @@ public class TelegramWizard {
                 return;
             }
             sender.editMessageText(chatId, messageId, msg("wizard.time.prompt"), timeKeyboard(date));
+            return;
+        }
+
+        if ("wizard:time-other".equals(data)) {
+            int messageId;
+            Integer sourceMessageId;
+            long version;
+            synchronized (draft) {
+                if (drafts.get(key) != draft || draft.step != Step.WAITING_TIME || draft.date == null) {
+                    return;
+                }
+                version = draft.version;
+                messageId = draft.messageId;
+                sourceMessageId = draft.sourceMessageId;
+            }
+
+            Integer newForceReplyMessageId = null;
+            try {
+                newForceReplyMessageId = sender.sendForceReply(
+                        chatId, msg("wizard.time.custom_force_reply"), sourceMessageId);
+                sender.editMessageText(
+                        chatId, messageId, msg("wizard.time.custom_force_reply"), null);
+            } catch (RuntimeException exception) {
+                log.warn("Failed to switch Telegram wizard to custom time input in chat {}",
+                        chatId, exception);
+                deleteForceReplyBestEffort(chatId, newForceReplyMessageId, sender);
+                return;
+            }
+
+            boolean applied;
+            synchronized (draft) {
+                applied = drafts.get(key) == draft
+                        && draft.step == Step.WAITING_TIME
+                        && draft.version == version;
+                if (applied) {
+                    draft.step = Step.WAITING_TIME_CUSTOM;
+                    draft.forceReplyMessageId = newForceReplyMessageId;
+                    draft.lastActivityAt = clock.instant();
+                    draft.version++;
+                }
+            }
+            if (!applied) {
+                deleteForceReplyBestEffort(chatId, newForceReplyMessageId, sender);
+            }
             return;
         }
 
@@ -255,6 +309,49 @@ public class TelegramWizard {
             time = draft.time;
             location = draft.location;
             sourceMessageId = draft.sourceMessageId;
+        }
+
+        if (step == Step.WAITING_TIME_CUSTOM) {
+            LocalTime customTime = parseCustomTime(normalized);
+            if (customTime == null) {
+                retryWithForceReply(
+                        key, draft, version, Step.WAITING_TIME_CUSTOM, chatId,
+                        oldForceReplyMessageId, msg("wizard.invalid_time"), sender);
+                return;
+            }
+
+            Integer newForceReplyMessageId = null;
+            try {
+                newForceReplyMessageId = sender.sendForceReply(
+                        chatId, msg("wizard.location.force_reply"), sourceMessageId);
+                sender.editMessageText(
+                        chatId, messageId, msg("wizard.location.prompt"), null);
+            } catch (RuntimeException exception) {
+                log.warn("Failed to advance Telegram wizard custom time step in chat {}",
+                        chatId, exception);
+                deleteForceReplyBestEffort(chatId, newForceReplyMessageId, sender);
+                return;
+            }
+
+            boolean applied;
+            synchronized (draft) {
+                applied = drafts.get(key) == draft
+                        && draft.step == Step.WAITING_TIME_CUSTOM
+                        && draft.version == version;
+                if (applied) {
+                    draft.time = customTime;
+                    draft.forceReplyMessageId = newForceReplyMessageId;
+                    draft.step = Step.WAITING_LOCATION;
+                    draft.lastActivityAt = clock.instant();
+                    draft.version++;
+                }
+            }
+            if (applied) {
+                deleteForceReplyBestEffort(chatId, oldForceReplyMessageId, sender);
+            } else {
+                deleteForceReplyBestEffort(chatId, newForceReplyMessageId, sender);
+            }
+            return;
         }
 
         if (step == Step.WAITING_LOCATION) {
@@ -421,6 +518,7 @@ public class TelegramWizard {
         String location;
         Integer maxPlayers;
         int messageId;
+        long targetChatId;
         synchronized (draft) {
             if (drafts.get(key) != draft || !canConfirm(draft)) {
                 return;
@@ -433,6 +531,7 @@ public class TelegramWizard {
             location = draft.location;
             maxPlayers = draft.maxPlayers;
             messageId = draft.messageId;
+            targetChatId = draft.chatId;
             draft.version++;
         }
 
@@ -455,6 +554,20 @@ public class TelegramWizard {
                 }
             }
             return;
+        }
+
+        try {
+            matchChatService.record(match.id(), targetChatId);
+        } catch (RuntimeException exception) {
+            log.warn("Failed to record Telegram chat {} for match {}",
+                    targetChatId, match.id(), exception);
+        }
+
+        try {
+            notificationService.sendPoll(match.id(), targetChatId, sender);
+        } catch (RuntimeException exception) {
+            log.warn("Failed to send Telegram attendance poll for match {} in chat {}",
+                    match.id(), targetChatId, exception);
         }
 
         try {
@@ -564,6 +677,19 @@ public class TelegramWizard {
 
     private boolean hasAllowedTimes(LocalDate date) {
         return !allowedTimeOptions(date).isEmpty();
+    }
+
+    private static LocalTime parseCustomTime(String text) {
+        var matcher = CUSTOM_TIME_PATTERN.matcher(text);
+        if (!matcher.matches()) {
+            return null;
+        }
+        int hour = Integer.parseInt(matcher.group(1));
+        int minute = Integer.parseInt(matcher.group(2));
+        if (hour < 0 || hour > 23 || minute < 0 || minute > 59) {
+            return null;
+        }
+        return LocalTime.of(hour, minute);
     }
 
     private static boolean canConfirm(Draft draft) {
@@ -720,6 +846,12 @@ public class TelegramWizard {
         if (!row.isEmpty()) {
             rows.add(row);
         }
+        var otherRow = new InlineKeyboardRow();
+        otherRow.add(InlineKeyboardButton.builder()
+                .text(msg("wizard.time.other"))
+                .callbackData("wizard:time-other")
+                .build());
+        rows.add(otherRow);
         return InlineKeyboardMarkup.builder().keyboard(rows).build();
     }
 
@@ -742,6 +874,7 @@ public class TelegramWizard {
     private enum Step {
         WAITING_DATE,
         WAITING_TIME,
+        WAITING_TIME_CUSTOM,
         WAITING_LOCATION,
         WAITING_MAX_PLAYERS,
         CONFIRM

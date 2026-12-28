@@ -42,8 +42,9 @@
 - Testcontainers config is imported per test class with `@Import(TestcontainersConfiguration.class)`; reuse the public `TestcontainersConfiguration` instead of starting new containers. `DatabaseCleanupExtension` dynamically truncates all public base tables except `flyway_schema_history` between tests via JUnit extension auto-detection.
 - Telegram usernames are unique (`V1__create_player_table.sql`, multiple `NULL`s allowed); duplicates are rejected by `PlayerService` and translated from unique-constraint race failures to `DuplicateTelegramUsernameException`.
 - `PlayerCreatedEvent` is published only after commit; `PlayerService.create` is transactional.
-- Telegram bot startup is controlled by the `telegram.bot.enabled` property (default false). The bot is opt-in; integration tests run with the bot disabled. `TelegramWizard` (and its in-memory draft map) and `TelegramDraftCleanupScheduler` are gated by the same property; the cleanup scheduler uses a dedicated single-thread daemon `ScheduledExecutorService` and does not require global `@EnableScheduling`. The bot token and username come from `telegram.bot.token` / `telegram.bot.username` (env `TELEGRAM_BOT_KEY`, `TELEGRAM_BOT_USERNAME`).
+- Telegram bot startup is controlled by the `telegram.bot.enabled` property (default false). The bot is opt-in; integration tests run with the bot disabled. `TelegramWizard` (and its in-memory draft map) and `TelegramDraftCleanupScheduler` are gated by the same property; the cleanup scheduler is additionally gated by `telegram.scheduling.enabled` (default true) and uses a dedicated single-thread daemon `ScheduledExecutorService` without requiring global `@EnableScheduling`. The bot token and username come from `telegram.bot.token` / `telegram.bot.username` (env `TELEGRAM_BOT_KEY`, `TELEGRAM_BOT_USERNAME`).
 - Telegram bot texts live in src/main/resources/telegram/messages.properties (Russian base) and are resolved via a module-scoped telegramMessageSource bean.
+- Telegram messages use Java/Properties Unicode escapes (\uXXXX) for emoji characters; do not put raw emojis in source/properties.
 - TelegramAuthorization is fail-closed: bot cannot start without either a whitelist or telegram.bot.allow-all=true. Malformed whitelist entries fail startup; empty/whitespace-only entries between commas are ignored.
 - `/create_match` without arguments starts the interactive wizard; `/create_match` with arguments uses the one-shot parser. Wizard state is in-memory, keyed by (chatId, userId), with a 30-minute TTL. Concurrent updates to a single draft are synchronized; confirm is atomic to prevent duplicate matches. Text inputs use ForceReply, which is required for group chats with privacy mode enabled.
 
@@ -51,6 +52,14 @@
 - Always run tests with the exact command from `AGENTS.md`: `./mvnw -B verify` (Windows: `.\mvnw.cmd -B verify`).
 - Do not pass ad-hoc JVM flags such as `-DargLine=...` or `-Xmx...` on the command line. JVM/test memory settings live in `pom.xml` (maven-surefire-plugin configuration).
 - If the host has insufficient memory, reduce `forkCount`/enable `reuseForks` in `pom.xml` or report the problem — do not override `argLine` from the CLI.
+
+## Testing and agent discipline
+- After any change run `.\mvnw.cmd -q -DskipTests compile` first, then the narrowest relevant `-Dtest=...` subset. Run full `.\mvnw.cmd -B verify` only once at the end of the task.
+- Never run multiple Maven processes concurrently. Do not run `docker compose up/down/restart` or touch the user's running containers; tests use Testcontainers only.
+- If a test JVM crashes with hs_err/OOM or infrastructure failure, stop and report the exact error. Do not modify production code or tests to work around OOM.
+- If tests cannot pass because of infrastructure, revert partial changes for the current prompt instead of leaving a broken working tree.
+- Always reuse the shared `TestcontainersConfiguration` (one static PostgreSQL container per test JVM); do not start containers per test or per Spring context.
+- Do not add `src/test/resources/application.properties` shadow; use `@TestPropertySource` or surefire system properties.
 
 ## Naming and packaging quirks
 - Artifact and Spring app name use the intentional-looking spelling `football-squad-manager` in `pom.xml` and `application.properties`; do not "fix" it casually.

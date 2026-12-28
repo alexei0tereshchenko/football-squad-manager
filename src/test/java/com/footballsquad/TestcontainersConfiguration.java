@@ -9,10 +9,17 @@ import org.testcontainers.utility.DockerImageName;
 @TestConfiguration(proxyBeanMethods = false)
 public class TestcontainersConfiguration {
 
-	@Bean
+	private static final PostgreSQLContainer POSTGRES =
+		new PostgreSQLContainer(DockerImageName.parse("postgres:16"));
+
+	static {
+		POSTGRES.start();
+	}
+
+	@Bean(destroyMethod = "")
 	@ServiceConnection
 	public PostgreSQLContainer postgresContainer() {
-		return new PostgreSQLContainer(DockerImageName.parse("postgres:16"));
+		return POSTGRES;
 	}
 
 }

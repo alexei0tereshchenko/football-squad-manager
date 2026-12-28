@@ -16,11 +16,11 @@ class TelegramMessagesConfigurationTest {
             .withUserConfiguration(TelegramMessagesConfiguration.class);
 
     @Test
-    void clockBeanIsAbsentWhenTelegramBotDisabled() {
+    void clockBeanIsPresentWhenTelegramBotDisabled() {
         contextRunner.withPropertyValues("telegram.bot.enabled=false")
                 .run(context -> {
                     assertThat(context).hasNotFailed();
-                    assertThat(context).doesNotHaveBean(Clock.class);
+                    assertThat(context).hasSingleBean(Clock.class);
                 });
     }
 

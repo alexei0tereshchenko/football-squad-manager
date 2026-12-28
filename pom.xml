@@ -184,9 +184,15 @@
 				<groupId>org.apache.maven.plugins</groupId>
 				<artifactId>maven-surefire-plugin</artifactId>
 				<configuration>
-					<argLine>-Xmx1g -XX:MaxMetaspaceSize=256m</argLine>
+					<argLine>-Xmx768m -Xss512k -XX:MaxMetaspaceSize=224m -XX:ReservedCodeCacheSize=128m -XX:ActiveProcessorCount=2 -XX:HeapBaseMinAddress=0x100000000 -Dspring.test.context.cache.maxSize=2</argLine>
 					<forkCount>1</forkCount>
 					<reuseForks>true</reuseForks>
+					<systemPropertyVariables>
+						<spring.datasource.hikari.maximum-pool-size>2</spring.datasource.hikari.maximum-pool-size>
+						<spring.datasource.hikari.minimum-idle>1</spring.datasource.hikari.minimum-idle>
+						<telegram.scheduling.enabled>false</telegram.scheduling.enabled>
+						<telegram.bot.enabled>false</telegram.bot.enabled>
+					</systemPropertyVariables>
 				</configuration>
 			</plugin>
 		</plugins>

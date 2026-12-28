@@ -100,4 +100,34 @@ class PlayerServiceTest {
         assertThat(playerRepository.existsByTelegramUsername(username)).isFalse();
         assertThat(events.stream(PlayerCreatedEvent.class)).isEmpty();
     }
+
+    @Test
+    void shouldFindPlayersByFullNameCaseInsensitivelyAndTrimmed() {
+        var created = playerService.create(new CreatePlayerCommand("Erling", "Haaland", null));
+
+        assertThat(playerService.findAllByFullName("Erling", "Haaland"))
+                .extracting(Player::id)
+                .containsExactly(created.id());
+        assertThat(playerService.findAllByFullName("  erling  ", "  HAALAND  "))
+                .extracting(Player::id)
+                .containsExactly(created.id());
+    }
+
+    @Test
+    void shouldReturnEmptyListWhenNoPlayersMatchFullName() {
+        playerService.create(new CreatePlayerCommand("Erling", "Haaland", null));
+
+        assertThat(playerService.findAllByFullName("Erling", "Unknown")).isEmpty();
+        assertThat(playerService.findAllByFullName("Unknown", "Haaland")).isEmpty();
+        assertThat(playerService.findAllByFullName("Unknown", "Player")).isEmpty();
+    }
+
+    @Test
+    void shouldFindByIdAndReturnEmptyForUnknownPlayer() {
+        var created = playerService.create(new CreatePlayerCommand("Erling", "Haaland", null));
+
+        assertThat(playerService.findById(created.id()))
+                .contains(created);
+        assertThat(playerService.findById(java.util.UUID.randomUUID())).isEmpty();
+    }
 }

@@ -4,6 +4,8 @@ import com.footballsquad.TestcontainersConfiguration;
 import com.footballsquad.match.MatchService;
 import com.footballsquad.match.MatchStatus;
 import com.footballsquad.telegram.internal.TelegramCommandHandler;
+import com.footballsquad.telegram.internal.TelegramMatchChatService;
+import com.footballsquad.telegram.internal.TelegramMatchNotificationService;
 import com.footballsquad.telegram.internal.TelegramMessageSender;
 import com.footballsquad.telegram.internal.TelegramWizard;
 import org.junit.jupiter.api.Test;
@@ -48,6 +50,12 @@ class TelegramModuleTest {
     MatchService matchService;
 
     @Autowired
+    TelegramMatchChatService matchChatService;
+
+    @Autowired
+    TelegramMatchNotificationService notificationService;
+
+    @Autowired
     @Qualifier("telegramMessageSource")
     MessageSource messageSource;
 
@@ -87,7 +95,8 @@ class TelegramModuleTest {
     void shouldCreateAndPersistMatchFromWizard() {
         var sender = new RecordingSender();
         var today = LocalDate.now(CLOCK);
-        var wizard = new TelegramWizard(matchService, messageSource, CLOCK);
+        var wizard = new TelegramWizard(
+                matchService, matchChatService, notificationService, messageSource, CLOCK);
         wizard.start(42L, 123L, 42, sender);
         wizard.handleCallback(42L, 123L, "wizard:date:" + today, sender);
         wizard.handleCallback(42L, 123L, "wizard:time:20:00", sender);
@@ -104,6 +113,7 @@ class TelegramModuleTest {
         assertThat(match.scheduledAt()).isEqualTo(LocalDateTime.of(today, LocalTime.of(20, 0)));
         assertThat(match.location()).isEqualTo("Pitch 1");
         assertThat(match.maxPlayers()).isEqualTo(10);
+        assertThat(matchChatService.findChatId(matchId)).contains(123L);
     }
 
     private static final class RecordingSender implements TelegramMessageSender {

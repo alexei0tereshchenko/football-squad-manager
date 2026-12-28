@@ -77,11 +77,23 @@ class TelegramDraftCleanupSchedulerTest {
     }
 
     @Test
+    void schedulerIsAbsentWhenTelegramSchedulingDisabled() {
+        schedulerRunner.withPropertyValues(
+                        "telegram.bot.enabled=true",
+                        "telegram.scheduling.enabled=false")
+                .run(context -> {
+                    assertThat(context).hasNotFailed();
+                    assertThat(context).doesNotHaveBean(TelegramDraftCleanupScheduler.class);
+                });
+    }
+
+    @Test
     void schedulerRunsOnDaemonThreadAndShutsDownWithContext() throws Exception {
         var cleanupThread = new AtomicReference<Thread>();
 
         schedulerRunner.withPropertyValues(
                         "telegram.bot.enabled=true",
+                        "telegram.scheduling.enabled=true",
                         "telegram.wizard.cleanup-interval=PT1H")
                 .run(context -> {
                     assertThat(context).hasNotFailed();

@@ -4,6 +4,8 @@ import com.footballsquad.match.CreateMatchCommand;
 import com.footballsquad.match.Match;
 import com.footballsquad.match.MatchService;
 import com.footballsquad.match.MatchStatus;
+import com.footballsquad.telegram.internal.TelegramMatchChatService;
+import com.footballsquad.telegram.internal.TelegramMatchNotificationService;
 import com.footballsquad.telegram.internal.TelegramMessageSender;
 import com.footballsquad.telegram.internal.TelegramWizard;
 import org.junit.jupiter.api.BeforeEach;
@@ -72,6 +74,12 @@ class TelegramWizardTest {
     @Mock
     MatchService matchService;
 
+    @Mock
+    TelegramMatchChatService matchChatService;
+
+    @Mock
+    TelegramMatchNotificationService notificationService;
+
     private final ResourceBundleMessageSource messages = TestTelegramMessages.newMessageSource();
 
     private MutableClock clock;
@@ -80,7 +88,8 @@ class TelegramWizardTest {
     @BeforeEach
     void setUp() {
         clock = new MutableClock(INITIAL_INSTANT, ZONE);
-        wizard = new TelegramWizard(matchService, messages, clock);
+        wizard = new TelegramWizard(
+                matchService, matchChatService, notificationService, messages, clock);
     }
 
     @Test
@@ -114,12 +123,15 @@ class TelegramWizardTest {
         verify(sender).editMessageText(
                 eq(CHAT_ID), eq(PROMPT_MESSAGE_ID), eq(msg("wizard.time.prompt")), markupCaptor.capture());
         var buttons = buttons(markupCaptor.getValue());
-        assertThat(buttons).hasSize(3);
+        assertThat(buttons).hasSize(4);
         assertThat(buttons).extracting(InlineKeyboardButton::getCallbackData)
                 .containsExactly(
                         "wizard:time:20:00",
                         "wizard:time:21:00",
-                        "wizard:time:22:00");
+                        "wizard:time:22:00",
+                        "wizard:time-other");
+        assertThat(buttons.get(3).getText()).isEqualTo(msg("wizard.time.other"));
+        assertThat(markupCaptor.getValue().getKeyboard()).extracting(List::size).containsExactly(2, 1, 1);
     }
 
     @Test
@@ -133,14 +145,17 @@ class TelegramWizardTest {
         verify(sender).editMessageText(
                 eq(CHAT_ID), eq(PROMPT_MESSAGE_ID), eq(msg("wizard.time.prompt")), markupCaptor.capture());
         var buttons = buttons(markupCaptor.getValue());
-        assertThat(buttons).hasSize(5);
+        assertThat(buttons).hasSize(6);
         assertThat(buttons).extracting(InlineKeyboardButton::getCallbackData)
                 .containsExactly(
                         "wizard:time:18:00",
                         "wizard:time:19:00",
                         "wizard:time:20:00",
                         "wizard:time:21:00",
-                        "wizard:time:22:00");
+                        "wizard:time:22:00",
+                        "wizard:time-other");
+        assertThat(buttons.get(5).getText()).isEqualTo(msg("wizard.time.other"));
+        assertThat(markupCaptor.getValue().getKeyboard()).extracting(List::size).containsExactly(2, 2, 1, 1);
     }
 
     @Test
@@ -205,6 +220,112 @@ class TelegramWizardTest {
         var draft = activeDraft();
         assertThat(getDraftField(draft, "step").toString()).isEqualTo("WAITING_DATE");
         assertThat(getDraftField(draft, "date")).isNull();
+    }
+
+    @Test
+    void shouldSwitchToCustomTimeInputFromTimeStep() throws Exception {
+        stubMessageIds();
+        advanceToTimeStep();
+        clearInvocations(sender);
+
+        wizard.handleCallback(USER_ID, CHAT_ID, "wizard:time-other", sender);
+
+        verify(sender).sendForceReply(
+                CHAT_ID, msg("wizard.time.custom_force_reply"), SOURCE_MESSAGE_ID);
+        verify(sender).editMessageText(
+                eq(CHAT_ID),
+                eq(PROMPT_MESSAGE_ID),
+                eq(msg("wizard.time.custom_force_reply")),
+                isNull());
+        var draft = activeDraft();
+        assertThat(getDraftField(draft, "step").toString()).isEqualTo("WAITING_TIME_CUSTOM");
+        assertThat(getDraftField(draft, "date")).isEqualTo(TODAY);
+        assertThat(getDraftField(draft, "time")).isNull();
+        assertThat(getDraftField(draft, "forceReplyMessageId")).isEqualTo(LOCATION_FORCE_REPLY_ID);
+    }
+
+    @Test
+    void shouldAcceptCustomTimeAndMoveToLocationStep() throws Exception {
+        stubMessageIds();
+        advanceToCustomTimeStep();
+        clearInvocations(sender);
+
+        wizard.handleText(USER_ID, CHAT_ID, "21:30", sender);
+
+        verify(sender).deleteMessage(CHAT_ID, LOCATION_FORCE_REPLY_ID);
+        verify(sender).sendForceReply(
+                CHAT_ID, msg("wizard.location.force_reply"), SOURCE_MESSAGE_ID);
+        verify(sender).editMessageText(
+                eq(CHAT_ID), eq(PROMPT_MESSAGE_ID), eq(msg("wizard.location.prompt")), isNull());
+        var draft = activeDraft();
+        assertThat(getDraftField(draft, "step").toString()).isEqualTo("WAITING_LOCATION");
+        assertThat(getDraftField(draft, "time")).isEqualTo(LocalTime.of(21, 30));
+        assertThat(getDraftField(draft, "forceReplyMessageId")).isEqualTo(MAX_PLAYERS_FORCE_REPLY_ID);
+    }
+
+    @Test
+    void shouldNormalizeSingleDigitCustomTime() throws Exception {
+        stubMessageIds();
+        advanceToCustomTimeStep();
+
+        wizard.handleText(USER_ID, CHAT_ID, "9:5", sender);
+
+        var draft = activeDraft();
+        assertThat(getDraftField(draft, "step").toString()).isEqualTo("WAITING_LOCATION");
+        assertThat(getDraftField(draft, "time")).isEqualTo(LocalTime.of(9, 5));
+        assertThat(getDraftField(draft, "time").toString()).isEqualTo("09:05");
+    }
+
+    @Test
+    void shouldRejectOutOfRangeCustomTimeAndStayOnCustomTimeStep() throws Exception {
+        stubMessageIds();
+        advanceToCustomTimeStep();
+        clearInvocations(sender);
+
+        wizard.handleText(USER_ID, CHAT_ID, "25:00", sender);
+
+        verify(sender).deleteMessage(CHAT_ID, LOCATION_FORCE_REPLY_ID);
+        verify(sender).sendForceReply(
+                CHAT_ID, msg("wizard.invalid_time"), SOURCE_MESSAGE_ID);
+        verify(sender, never()).editMessageText(
+                eq(CHAT_ID), eq(PROMPT_MESSAGE_ID), eq(msg("wizard.location.prompt")), isNull());
+        var draft = activeDraft();
+        assertThat(getDraftField(draft, "step").toString()).isEqualTo("WAITING_TIME_CUSTOM");
+        assertThat(getDraftField(draft, "time")).isNull();
+        assertThat(getDraftField(draft, "forceReplyMessageId")).isEqualTo(MAX_PLAYERS_FORCE_REPLY_ID);
+    }
+
+    @Test
+    void shouldRejectMalformedCustomTimeAndStayOnCustomTimeStep() throws Exception {
+        stubMessageIds();
+        advanceToCustomTimeStep();
+        clearInvocations(sender);
+
+        wizard.handleText(USER_ID, CHAT_ID, "invalid", sender);
+
+        verify(sender).deleteMessage(CHAT_ID, LOCATION_FORCE_REPLY_ID);
+        verify(sender).sendForceReply(
+                CHAT_ID, msg("wizard.invalid_time"), SOURCE_MESSAGE_ID);
+        verify(sender, never()).editMessageText(
+                eq(CHAT_ID), eq(PROMPT_MESSAGE_ID), eq(msg("wizard.location.prompt")), isNull());
+        var draft = activeDraft();
+        assertThat(getDraftField(draft, "step").toString()).isEqualTo("WAITING_TIME_CUSTOM");
+        assertThat(getDraftField(draft, "time")).isNull();
+        assertThat(getDraftField(draft, "forceReplyMessageId")).isEqualTo(MAX_PLAYERS_FORCE_REPLY_ID);
+    }
+
+    @Test
+    void shouldIgnoreOtherTimeCallbackWhenNotWaitingForTime() throws Exception {
+        stubMessageIds();
+        advanceToLocationStep();
+        var draft = activeDraft();
+        clearInvocations(sender);
+
+        wizard.handleCallback(USER_ID, CHAT_ID, "wizard:time-other", sender);
+
+        verifyNoInteractions(sender);
+        assertThat(getDraftField(draft, "step").toString()).isEqualTo("WAITING_LOCATION");
+        assertThat(getDraftField(draft, "time")).isEqualTo(TIME);
     }
 
     @Test
@@ -273,6 +394,8 @@ class TelegramWizardTest {
 
         verify(matchService).create(new CreateMatchCommand(
                 LocalDateTime.of(today, TIME), "Поле 1", 10));
+        verify(matchChatService).record(matchId, CHAT_ID);
+        verify(notificationService).sendPoll(matchId, CHAT_ID, sender);
         verify(sender).editMessageText(
                 eq(CHAT_ID),
                 eq(PROMPT_MESSAGE_ID),
@@ -282,6 +405,58 @@ class TelegramWizardTest {
         clearInvocations(sender);
         wizard.handleText(USER_ID, CHAT_ID, "ignored", sender);
         verifyNoInteractions(sender);
+    }
+
+    @Test
+    void shouldContinueConfirmationWhenSendingAttendancePollFails() throws Exception {
+        stubMessageIds();
+        var today = advanceToConfirmStep();
+        var matchId = UUID.randomUUID();
+        when(matchService.create(any(CreateMatchCommand.class)))
+                .thenReturn(new Match(
+                        matchId, LocalDateTime.of(today, TIME), "Поле 1", 10, MatchStatus.SCHEDULED, null));
+        doThrow(new RuntimeException("poll failed"))
+                .when(notificationService).sendPoll(matchId, CHAT_ID, sender);
+
+        assertThatCode(() -> wizard.handleCallback(
+                USER_ID, CHAT_ID, "wizard:confirm", sender))
+                .doesNotThrowAnyException();
+
+        verify(matchChatService).record(matchId, CHAT_ID);
+        verify(notificationService).sendPoll(matchId, CHAT_ID, sender);
+        verify(sender).editMessageText(
+                eq(CHAT_ID),
+                eq(PROMPT_MESSAGE_ID),
+                eq(msg("create_match.success", matchId)),
+                isNull());
+        assertThat(draftCount()).isZero();
+    }
+
+    @Test
+    void shouldContinueConfirmationWhenRecordingTelegramChatFails() throws Exception {
+        stubMessageIds();
+        var today = advanceToConfirmStep();
+        var matchId = UUID.randomUUID();
+        when(matchService.create(any(CreateMatchCommand.class)))
+                .thenReturn(new Match(
+                        matchId, LocalDateTime.of(today, TIME), "Поле 1", 10, MatchStatus.SCHEDULED, null));
+        doThrow(new RuntimeException("state store unavailable"))
+                .when(matchChatService).record(matchId, CHAT_ID);
+
+        assertThatCode(() -> wizard.handleCallback(
+                USER_ID, CHAT_ID, "wizard:confirm", sender))
+                .doesNotThrowAnyException();
+
+        verify(matchService).create(new CreateMatchCommand(
+                LocalDateTime.of(today, TIME), "Поле 1", 10));
+        verify(matchChatService).record(matchId, CHAT_ID);
+        verify(sender).editMessageText(
+                eq(CHAT_ID),
+                eq(PROMPT_MESSAGE_ID),
+                eq(msg("create_match.success", matchId)),
+                isNull());
+        verify(sender).deleteMessage(CHAT_ID, MAX_PLAYERS_FORCE_REPLY_ID);
+        assertThat(draftCount()).isZero();
     }
 
     @Test
@@ -1622,6 +1797,12 @@ class TelegramWizardTest {
         var today = LocalDate.now(clock);
         wizard.start(USER_ID, CHAT_ID, SOURCE_MESSAGE_ID, sender);
         wizard.handleCallback(USER_ID, CHAT_ID, "wizard:date:" + today, sender);
+        return today;
+    }
+
+    private LocalDate advanceToCustomTimeStep() {
+        var today = advanceToTimeStep();
+        wizard.handleCallback(USER_ID, CHAT_ID, "wizard:time-other", sender);
         return today;
     }
 
