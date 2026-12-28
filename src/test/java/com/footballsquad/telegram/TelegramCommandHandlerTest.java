@@ -377,11 +377,24 @@ class TelegramCommandHandlerTest {
     }
 
     @Test
-    void shouldReplyFailedErrorWhenBindingServiceFails() {
+    void shouldReplyPlayerAlreadyBoundWhenBindingServiceReportsConflict() {
         var messages = TestTelegramMessages.newMessageSource();
         when(bindingService.findPlayerId(42L)).thenReturn(Optional.empty());
         when(bindingService.registerOrBind(42L, "Иван", "Иванов"))
                 .thenThrow(new PlayerAlreadyBoundException(UUID.randomUUID(), 42L));
+
+        var reply = handler().handle("/register Иван Иванов", 123L, 42L);
+
+        assertThat(reply).contains(messages.getMessage(
+                "register.player_already_bound", null, Locale.forLanguageTag("ru")));
+    }
+
+    @Test
+    void shouldReplyFailedErrorWhenBindingServiceFailsWithUnexpectedException() {
+        var messages = TestTelegramMessages.newMessageSource();
+        when(bindingService.findPlayerId(42L)).thenReturn(Optional.empty());
+        when(bindingService.registerOrBind(42L, "Иван", "Иванов"))
+                .thenThrow(new RuntimeException("boom"));
 
         var reply = handler().handle("/register Иван Иванов", 123L, 42L);
 

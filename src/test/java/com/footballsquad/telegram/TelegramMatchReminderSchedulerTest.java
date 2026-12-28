@@ -4,6 +4,8 @@ import com.footballsquad.TestcontainersConfiguration;
 import com.footballsquad.match.CreateMatchCommand;
 import com.footballsquad.match.Match;
 import com.footballsquad.match.MatchService;
+import com.footballsquad.match.MatchStatus;
+import com.footballsquad.telegram.internal.TelegramMatchChatEntity;
 import com.footballsquad.telegram.internal.TelegramMatchChatService;
 import com.footballsquad.telegram.internal.TelegramMatchNotificationService;
 import com.footballsquad.telegram.internal.TelegramMatchReminderScheduler;
@@ -21,15 +23,23 @@ import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDateTime;
 import java.time.ZoneOffset;
+import java.util.List;
 import java.util.Locale;
+import java.util.Optional;
+import java.util.UUID;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
@@ -172,6 +182,95 @@ class TelegramMatchReminderSchedulerTest {
         verify(sender, times(1)).sendMessage(eq(CHAT_ID), anyString(), isNull());
         assertThat(matchChatService.findByMatchId(match.id()).orElseThrow().getReminderSentAt())
                 .isNotNull();
+    }
+
+    @Test
+    void shouldSendOnlyOnceWhenConcurrentChecksOverlap() throws Exception {
+        var match = createScheduledMatch(Duration.ofMinutes(30), CHAT_ID);
+        var sendStarted = new CountDownLatch(1);
+        var allowSendToFinish = new CountDownLatch(1);
+        doAnswer(invocation -> {
+            sendStarted.countDown();
+            assertThat(allowSendToFinish.await(5, TimeUnit.SECONDS)).isTrue();
+            return 1;
+        }).when(sender).sendMessage(eq(CHAT_ID), anyString(), isNull());
+
+        var executor = Executors.newFixedThreadPool(2);
+        try {
+            var first = executor.submit(() -> {
+                scheduler.checkReminders();
+                return null;
+            });
+            assertThat(sendStarted.await(5, TimeUnit.SECONDS)).isTrue();
+            var second = executor.submit(() -> {
+                scheduler.checkReminders();
+                return null;
+            });
+            second.get(10, TimeUnit.SECONDS);
+            allowSendToFinish.countDown();
+            first.get(10, TimeUnit.SECONDS);
+        } finally {
+            allowSendToFinish.countDown();
+            executor.shutdownNow();
+        }
+
+        verify(sender, times(1)).sendMessage(eq(CHAT_ID), anyString(), isNull());
+        assertThat(matchChatService.findByMatchId(match.id()).orElseThrow().getReminderSentAt())
+                .isNotNull();
+    }
+
+    @Test
+    void shouldReleaseClaimWhenSendFailsAndRetryOnNextTick() {
+        var match = createScheduledMatch(Duration.ofMinutes(30), CHAT_ID);
+        when(sender.sendMessage(eq(CHAT_ID), anyString(), isNull()))
+                .thenThrow(new RuntimeException("send failed"))
+                .thenReturn(1);
+
+        assertThatCode(scheduler::checkReminders).doesNotThrowAnyException();
+
+        verify(sender, times(1)).sendMessage(eq(CHAT_ID), anyString(), isNull());
+        assertThat(matchChatService.findByMatchId(match.id()).orElseThrow().getReminderSentAt())
+                .isNull();
+
+        assertThatCode(scheduler::checkReminders).doesNotThrowAnyException();
+
+        verify(sender, times(2)).sendMessage(eq(CHAT_ID), anyString(), isNull());
+        assertThat(matchChatService.findByMatchId(match.id()).orElseThrow().getReminderSentAt())
+                .isNotNull();
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void shouldNotSendWhenReminderClaimFails() {
+        var localChatService = mock(TelegramMatchChatService.class);
+        var localMatchService = mock(MatchService.class);
+        var localNotificationService = mock(TelegramMatchNotificationService.class);
+        var localSender = mock(TelegramMessageSender.class);
+        ObjectProvider<TelegramMessageSender> provider = mock(ObjectProvider.class);
+        when(provider.getIfAvailable()).thenReturn(localSender);
+        var matchId = UUID.randomUUID();
+        var match = new Match(
+                matchId,
+                LocalDateTime.now(clock).plusMinutes(30),
+                "Поле 1",
+                10,
+                MatchStatus.SCHEDULED,
+                null);
+        var row = mock(TelegramMatchChatEntity.class);
+        when(row.getMatchId()).thenReturn(matchId);
+        when(row.getReminderSentAt()).thenReturn(null);
+        when(localChatService.findPendingReminders()).thenReturn(List.of(row));
+        when(localMatchService.findById(matchId)).thenReturn(Optional.of(match));
+        when(localChatService.tryClaimReminder(matchId)).thenReturn(false);
+        var localScheduler = new TelegramMatchReminderScheduler(
+                localChatService, localMatchService, localNotificationService, provider, clock);
+
+        localScheduler.checkReminders();
+
+        verify(localChatService).tryClaimReminder(matchId);
+        verify(localChatService, never()).releaseReminderClaim(matchId);
+        verifyNoInteractions(localNotificationService);
+        verifyNoInteractions(localSender);
     }
 
     private Match createScheduledMatch(Duration offset, long chatId) {

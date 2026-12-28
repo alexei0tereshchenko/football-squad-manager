@@ -21,6 +21,7 @@ import java.time.LocalDateTime;
 import java.time.LocalTime;
 import java.time.format.DateTimeFormatter;
 import java.time.format.DateTimeParseException;
+import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -313,7 +314,7 @@ public class TelegramWizard {
 
         if (step == Step.WAITING_TIME_CUSTOM) {
             LocalTime customTime = parseCustomTime(normalized);
-            if (customTime == null) {
+            if (customTime == null || isPastCustomTime(date, customTime)) {
                 retryWithForceReply(
                         key, draft, version, Step.WAITING_TIME_CUSTOM, chatId,
                         oldForceReplyMessageId, msg("wizard.invalid_time"), sender);
@@ -667,6 +668,14 @@ public class TelegramWizard {
             return time.isAfter(LocalTime.now(clock));
         }
         return true;
+    }
+
+    private boolean isPastCustomTime(LocalDate date, LocalTime time) {
+        if (date == null || !date.equals(LocalDate.now(clock))) {
+            return false;
+        }
+        var now = LocalTime.now(clock).truncatedTo(ChronoUnit.MINUTES);
+        return !time.isAfter(now);
     }
 
     private List<String> allowedTimeOptions(LocalDate date) {

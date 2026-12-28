@@ -214,6 +214,9 @@ Telegram adapter:
   `telegram.scheduling.enabled=true` (default true), so bot-disabled contexts create no scheduler
   threads. The cleanup scheduler uses a dedicated daemon executor rather than global
   `@EnableScheduling`.
+- Reminder delivery uses a DB claim (`UPDATE ... WHERE reminder_sent_at IS NULL`) to prevent
+  duplicates under overlap/crash. Trade-off: a crash between claim and send may drop the reminder
+  instead of resending.
 - `/create_match` without arguments starts an interactive wizard: inline date/time buttons, then text
   prompts for location and max players, followed by a confirmation/cancel keyboard before creating the
   match. Wizard state is in-memory, keyed by `(chatId, userId)`, with a 30-minute TTL. Concurrent updates

@@ -102,6 +102,23 @@ class TelegramMatchChatServiceTest {
     }
 
     @Test
+    void shouldClaimReminderOnceAndAllowReclaimAfterRelease() {
+        var matchId = UUID.randomUUID();
+        matchChatService.record(matchId, 1001L);
+
+        assertThat(matchChatService.tryClaimReminder(matchId)).isTrue();
+        assertThat(matchChatService.tryClaimReminder(matchId)).isFalse();
+        assertThat(matchChatService.findByMatchId(matchId).orElseThrow().getReminderSentAt())
+                .isNotNull();
+
+        matchChatService.releaseReminderClaim(matchId);
+
+        assertThat(matchChatService.findByMatchId(matchId).orElseThrow().getReminderSentAt())
+                .isNull();
+        assertThat(matchChatService.tryClaimReminder(matchId)).isTrue();
+    }
+
+    @Test
     void shouldStorePollMessageIdAndReminderTimestamp() {
         var matchId = UUID.randomUUID();
         matchChatService.record(matchId, 1001L);

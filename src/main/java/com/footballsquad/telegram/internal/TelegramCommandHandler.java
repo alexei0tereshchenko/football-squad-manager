@@ -114,6 +114,11 @@ public class TelegramCommandHandler {
                     "Ambiguous player name during Telegram registration for user {}: {} {} ({} matches)",
                     userId, firstName, lastName, ex.count());
             return msg("register.ambiguous", ex.count());
+        } catch (PlayerAlreadyBoundException ex) {
+            log.warn(
+                    "Player {} is already bound to another Telegram user during registration for user {}",
+                    ex.playerId(), userId);
+            return msg("register.player_already_bound");
         } catch (RuntimeException ex) {
             log.warn(
                     "Failed to register Telegram user {} as {} {}",

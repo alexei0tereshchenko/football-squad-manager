@@ -14,6 +14,7 @@ import java.time.Clock;
 import java.time.Duration;
 import java.time.LocalDateTime;
 import java.util.Objects;
+import java.util.UUID;
 
 @Component
 @ConditionalOnProperty(name = "telegram.bot.enabled", havingValue = "true", matchIfMissing = false)
@@ -59,6 +60,9 @@ public class TelegramMatchReminderScheduler {
                 if (match == null || !shouldRemind(now, match, row)) {
                     continue;
                 }
+                if (!chatService.tryClaimReminder(match.id())) {
+                    continue;
+                }
                 try {
                     notificationService.sendReminder(match.id(), row.getChatId(), sender);
                 } catch (RuntimeException exception) {
@@ -67,15 +71,8 @@ public class TelegramMatchReminderScheduler {
                             match.id(),
                             row.getChatId(),
                             exception);
+                    releaseClaimBestEffort(match.id());
                     continue;
-                }
-                try {
-                    chatService.markReminderSent(match.id());
-                } catch (RuntimeException exception) {
-                    log.error(
-                            "Failed to mark Telegram reminder as sent for match {}",
-                            match.id(),
-                            exception);
                 }
             } catch (RuntimeException exception) {
                 log.error(
@@ -83,6 +80,17 @@ public class TelegramMatchReminderScheduler {
                         row.getMatchId(),
                         exception);
             }
+        }
+    }
+
+    private void releaseClaimBestEffort(UUID matchId) {
+        try {
+            chatService.releaseReminderClaim(matchId);
+        } catch (RuntimeException exception) {
+            log.warn(
+                    "Failed to release Telegram reminder claim for match {}",
+                    matchId,
+                    exception);
         }
     }
 

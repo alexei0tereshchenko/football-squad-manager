@@ -132,14 +132,14 @@ public class TelegramMatchNotificationService {
         }
 
         try {
-            updatePollMessage(chatId, matchId);
+            updatePollMessage(matchId);
         } catch (RuntimeException exception) {
             log.warn("Failed to update attendance poll message for match {}", matchId, exception);
         }
         return null;
     }
 
-    private void updatePollMessage(long chatId, UUID matchId) {
+    private void updatePollMessage(UUID matchId) {
         var mapping = chatService.findByMatchId(matchId).orElse(null);
         if (mapping == null) {
             log.warn("Cannot update attendance poll for match {}: chat mapping not found", matchId);
@@ -171,7 +171,7 @@ public class TelegramMatchNotificationService {
                 String.valueOf(counts.maybe()),
                 String.valueOf(counts.notGoing()));
         sender.editMessageText(
-                chatId,
+                mapping.getChatId(),
                 mapping.getPollMessageId(),
                 text,
                 pollKeyboard(matchId));

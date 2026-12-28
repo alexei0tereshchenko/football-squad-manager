@@ -39,6 +39,7 @@ import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
@@ -201,6 +202,33 @@ class TelegramMatchNotificationServiceTest {
                         "attendance:vote:" + match.id() + ":GOING",
                         "attendance:vote:" + match.id() + ":MAYBE",
                         "attendance:vote:" + match.id() + ":NOT_GOING");
+    }
+
+    @Test
+    void shouldEditPollMessageUsingMappedChatIdInsteadOfCallbackChatId() {
+        var playerId = bindingService.registerOrBind(USER_ID, "Ivan", "Petrov");
+        var match = createMatch();
+        var mappedChatId = 100L;
+        var callbackChatId = 200L;
+        matchChatService.upsertWithPollMessage(match.id(), mappedChatId, POLL_MESSAGE_ID);
+
+        var answer = notificationService.handleVoteCallback(
+                USER_ID, callbackChatId, match.id(), "GOING");
+
+        assertThat(answer).isNull();
+        var attendances = attendanceService.findByMatchId(match.id());
+        assertThat(attendances).hasSize(1);
+        assertThat(attendances.get(0).playerId()).isEqualTo(playerId);
+        verify(sender).editMessageText(
+                eq(mappedChatId),
+                eq(POLL_MESSAGE_ID),
+                any(String.class),
+                any(InlineKeyboardMarkup.class));
+        verify(sender, never()).editMessageText(
+                eq(callbackChatId),
+                eq(POLL_MESSAGE_ID),
+                any(String.class),
+                any(InlineKeyboardMarkup.class));
     }
 
     @Test

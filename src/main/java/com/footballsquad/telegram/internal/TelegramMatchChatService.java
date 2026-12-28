@@ -110,6 +110,48 @@ public class TelegramMatchChatService {
     }
 
     @Transactional
+    public boolean tryClaimReminder(UUID matchId) {
+        Objects.requireNonNull(matchId, "matchId must not be null");
+        try {
+            var claimed = jdbcClient.sql("""
+                    UPDATE telegram_match_chats
+                    SET reminder_sent_at = NOW()
+                    WHERE match_id = :matchId AND reminder_sent_at IS NULL
+                    RETURNING match_id
+                    """)
+                    .param("matchId", matchId)
+                    .query((resultSet, rowNumber) ->
+                            resultSet.getObject("match_id", UUID.class))
+                    .list();
+            return claimed.size() == 1;
+        } catch (DataAccessException exception) {
+            throw new TelegramStatePersistenceException(
+                    "Failed to claim Telegram reminder for match: " + matchId,
+                    exception
+            );
+        }
+    }
+
+    @Transactional
+    public void releaseReminderClaim(UUID matchId) {
+        Objects.requireNonNull(matchId, "matchId must not be null");
+        try {
+            jdbcClient.sql("""
+                    UPDATE telegram_match_chats
+                    SET reminder_sent_at = NULL
+                    WHERE match_id = :matchId
+                    """)
+                    .param("matchId", matchId)
+                    .update();
+        } catch (DataAccessException exception) {
+            throw new TelegramStatePersistenceException(
+                    "Failed to release Telegram reminder claim for match: " + matchId,
+                    exception
+            );
+        }
+    }
+
+    @Transactional
     public void markReminderSent(UUID matchId) {
         Objects.requireNonNull(matchId, "matchId must not be null");
         int updated;

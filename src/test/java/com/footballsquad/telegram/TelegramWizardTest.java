@@ -266,7 +266,7 @@ class TelegramWizardTest {
     @Test
     void shouldNormalizeSingleDigitCustomTime() throws Exception {
         stubMessageIds();
-        advanceToCustomTimeStep();
+        advanceToCustomTimeStep(TODAY.plusDays(1));
 
         wizard.handleText(USER_ID, CHAT_ID, "9:5", sender);
 
@@ -274,6 +274,65 @@ class TelegramWizardTest {
         assertThat(getDraftField(draft, "step").toString()).isEqualTo("WAITING_LOCATION");
         assertThat(getDraftField(draft, "time")).isEqualTo(LocalTime.of(9, 5));
         assertThat(getDraftField(draft, "time").toString()).isEqualTo("09:05");
+    }
+
+    @Test
+    void shouldRejectPastCustomTimeForTodayAndStayOnCustomTimeStep() throws Exception {
+        clock.setInstant(Instant.parse("2026-12-26T12:00:00Z"));
+        stubMessageIds();
+        advanceToCustomTimeStep();
+        var draft = activeDraft();
+        clearInvocations(sender);
+
+        wizard.handleText(USER_ID, CHAT_ID, "10:00", sender);
+
+        verify(sender).deleteMessage(CHAT_ID, LOCATION_FORCE_REPLY_ID);
+        verify(sender).sendForceReply(
+                CHAT_ID, msg("wizard.invalid_time"), SOURCE_MESSAGE_ID);
+        verify(sender, never()).editMessageText(
+                eq(CHAT_ID), eq(PROMPT_MESSAGE_ID), eq(msg("wizard.location.prompt")), isNull());
+        assertThat(getDraftField(draft, "step").toString()).isEqualTo("WAITING_TIME_CUSTOM");
+        assertThat(getDraftField(draft, "time")).isNull();
+        assertThat(getDraftField(draft, "forceReplyMessageId"))
+                .isEqualTo(MAX_PLAYERS_FORCE_REPLY_ID);
+    }
+
+    @Test
+    void shouldAcceptFutureCustomTimeForToday() throws Exception {
+        clock.setInstant(Instant.parse("2026-12-26T12:00:00Z"));
+        stubMessageIds();
+        advanceToCustomTimeStep();
+        var draft = activeDraft();
+        clearInvocations(sender);
+
+        wizard.handleText(USER_ID, CHAT_ID, "14:00", sender);
+
+        verify(sender).deleteMessage(CHAT_ID, LOCATION_FORCE_REPLY_ID);
+        verify(sender).sendForceReply(
+                CHAT_ID, msg("wizard.location.force_reply"), SOURCE_MESSAGE_ID);
+        verify(sender).editMessageText(
+                eq(CHAT_ID), eq(PROMPT_MESSAGE_ID), eq(msg("wizard.location.prompt")), isNull());
+        assertThat(getDraftField(draft, "step").toString()).isEqualTo("WAITING_LOCATION");
+        assertThat(getDraftField(draft, "time")).isEqualTo(LocalTime.of(14, 0));
+    }
+
+    @Test
+    void shouldAcceptPastCustomTimeForTomorrow() throws Exception {
+        clock.setInstant(Instant.parse("2026-12-26T12:00:00Z"));
+        stubMessageIds();
+        advanceToCustomTimeStep(TODAY.plusDays(1));
+        var draft = activeDraft();
+        clearInvocations(sender);
+
+        wizard.handleText(USER_ID, CHAT_ID, "10:00", sender);
+
+        verify(sender).deleteMessage(CHAT_ID, LOCATION_FORCE_REPLY_ID);
+        verify(sender).sendForceReply(
+                CHAT_ID, msg("wizard.location.force_reply"), SOURCE_MESSAGE_ID);
+        verify(sender).editMessageText(
+                eq(CHAT_ID), eq(PROMPT_MESSAGE_ID), eq(msg("wizard.location.prompt")), isNull());
+        assertThat(getDraftField(draft, "step").toString()).isEqualTo("WAITING_LOCATION");
+        assertThat(getDraftField(draft, "time")).isEqualTo(LocalTime.of(10, 0));
     }
 
     @Test
@@ -1805,6 +1864,13 @@ class TelegramWizardTest {
         var today = advanceToTimeStep();
         wizard.handleCallback(USER_ID, CHAT_ID, "wizard:time-other", sender);
         return today;
+    }
+
+    private LocalDate advanceToCustomTimeStep(LocalDate date) {
+        wizard.start(USER_ID, CHAT_ID, SOURCE_MESSAGE_ID, sender);
+        wizard.handleCallback(USER_ID, CHAT_ID, "wizard:date:" + date, sender);
+        wizard.handleCallback(USER_ID, CHAT_ID, "wizard:time-other", sender);
+        return date;
     }
 
     private LocalDate advanceToLocationStep() {
