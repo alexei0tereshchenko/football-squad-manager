@@ -20,7 +20,13 @@ public class TestcontainersConfiguration {
 	private static final long JDBC_READY_RETRY_INTERVAL_MS = 500;
 
 	private static final PostgreSQLContainer POSTGRES =
-		new PostgreSQLContainer(DockerImageName.parse("postgres:16"))
+		new PostgreSQLContainer(DockerImageName.parse("postgres:16")) {
+			@Override
+			public void close() {
+				// Keep the shared container alive across Spring test contexts.
+				// Ryuk removes it when the test JVM exits.
+			}
+		}
 			.withStartupTimeout(Duration.ofMinutes(3))
 			.waitingFor(new WaitAllStrategy()
 				.withStrategy(Wait.forLogMessage(
