@@ -188,6 +188,8 @@
 					<forkCount>1</forkCount>
 					<reuseForks>true</reuseForks>
 					<systemPropertyVariables>
+						<spring.datasource.hikari.initialization-fail-timeout>-1</spring.datasource.hikari.initialization-fail-timeout>
+						<spring.datasource.hikari.connection-timeout>60000</spring.datasource.hikari.connection-timeout>
 						<spring.datasource.hikari.maximum-pool-size>2</spring.datasource.hikari.maximum-pool-size>
 						<spring.datasource.hikari.minimum-idle>1</spring.datasource.hikari.minimum-idle>
 						<telegram.scheduling.enabled>false</telegram.scheduling.enabled>
