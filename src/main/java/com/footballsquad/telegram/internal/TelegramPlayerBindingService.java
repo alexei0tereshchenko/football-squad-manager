@@ -2,11 +2,14 @@ package com.footballsquad.telegram.internal;
 
 import com.footballsquad.player.CreatePlayerCommand;
 import com.footballsquad.player.PlayerService;
+import org.hibernate.exception.ConstraintViolationException;
 import org.springframework.dao.DataIntegrityViolationException;
+import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
-import java.time.Instant;
+import java.sql.SQLException;
+import java.time.Clock;
 import java.util.Locale;
 import java.util.Objects;
 import java.util.Optional;
@@ -17,15 +20,22 @@ public class TelegramPlayerBindingService {
 
     private static final String PLAYER_UNIQUE_CONSTRAINT = "uq_telegram_player_bindings_player";
     private static final String TELEGRAM_USER_PRIMARY_KEY = "telegram_player_bindings_pkey";
+    private static final String UNIQUE_VIOLATION_SQL_STATE = "23505";
 
     private final TelegramPlayerBindingRepository repository;
     private final PlayerService playerService;
+    private final JdbcClient jdbcClient;
+    private final Clock clock;
 
     public TelegramPlayerBindingService(
             TelegramPlayerBindingRepository repository,
-            PlayerService playerService) {
+            PlayerService playerService,
+            JdbcClient jdbcClient,
+            Clock clock) {
         this.repository = Objects.requireNonNull(repository, "repository must not be null");
         this.playerService = Objects.requireNonNull(playerService, "playerService must not be null");
+        this.jdbcClient = Objects.requireNonNull(jdbcClient, "jdbcClient must not be null");
+        this.clock = Objects.requireNonNull(clock, "clock must not be null");
     }
 
     @Transactional(readOnly = true)
@@ -46,13 +56,26 @@ public class TelegramPlayerBindingService {
         Objects.requireNonNull(firstName, "firstName must not be null");
         Objects.requireNonNull(lastName, "lastName must not be null");
 
-        var existing = repository.findById(telegramUserId);
-        if (existing.isPresent()) {
-            return existing.get().getPlayerId();
+        var existingPlayerId = findPlayerId(telegramUserId);
+        if (existingPlayerId.isPresent()) {
+            return existingPlayerId.get();
         }
 
         var normalizedFirstName = firstName.trim();
         var normalizedLastName = lastName.trim();
+        var nameKey = normalizedFirstName.toLowerCase(Locale.ROOT)
+                + "|"
+                + normalizedLastName.toLowerCase(Locale.ROOT);
+        jdbcClient.sql("SELECT pg_advisory_xact_lock(hashtext(:nameKey))")
+                .param("nameKey", nameKey)
+                .query((rs, rowNum) -> 1)
+                .list();
+
+        existingPlayerId = findPlayerId(telegramUserId);
+        if (existingPlayerId.isPresent()) {
+            return existingPlayerId.get();
+        }
+
         var matches = playerService.findAllByFullName(normalizedFirstName, normalizedLastName);
         if (matches.size() > 1) {
             throw new AmbiguousPlayerNameException(
@@ -76,9 +99,20 @@ public class TelegramPlayerBindingService {
 
         try {
             repository.saveAndFlush(TelegramPlayerBindingEntity.create(
-                    telegramUserId, playerId, Instant.now()));
+                    telegramUserId, playerId, clock.instant()));
         } catch (DataIntegrityViolationException exception) {
-            if (isBindingConflict(exception)) {
+            var constraintName = findConstraintName(exception);
+            if (TELEGRAM_USER_PRIMARY_KEY.equals(constraintName)) {
+                var reboundPlayerId = findPlayerId(telegramUserId);
+                if (reboundPlayerId.isPresent()) {
+                    return reboundPlayerId.get();
+                }
+                throw new TelegramStatePersistenceException(
+                        "Failed to persist Telegram player binding for user: " + telegramUserId,
+                        exception
+                );
+            }
+            if (PLAYER_UNIQUE_CONSTRAINT.equals(constraintName)) {
                 throw new PlayerAlreadyBoundException(playerId, telegramUserId, exception);
             }
             throw new TelegramStatePersistenceException(
@@ -89,24 +123,39 @@ public class TelegramPlayerBindingService {
         return playerId;
     }
 
-    private static boolean isBindingConflict(Throwable throwable) {
+    private static String findConstraintName(Throwable throwable) {
         for (Throwable cause = throwable; cause != null; cause = cause.getCause()) {
-            var message = cause.getMessage();
-            if (message == null) {
-                continue;
+            if (cause instanceof ConstraintViolationException constraintViolation) {
+                var constraintName = normalizeConstraintName(
+                        constraintViolation.getConstraintName());
+                if (TELEGRAM_USER_PRIMARY_KEY.equals(constraintName)) {
+                    return TELEGRAM_USER_PRIMARY_KEY;
+                }
+                if (PLAYER_UNIQUE_CONSTRAINT.equals(constraintName)) {
+                    return PLAYER_UNIQUE_CONSTRAINT;
+                }
             }
-            var normalized = message.toLowerCase(Locale.ROOT);
-            if (normalized.contains(PLAYER_UNIQUE_CONSTRAINT)
-                    || normalized.contains(TELEGRAM_USER_PRIMARY_KEY)) {
-                return true;
-            }
-            if (normalized.contains("telegram_player_bindings")
-                    && (normalized.contains("duplicate key")
-                    || normalized.contains("unique constraint")
-                    || normalized.contains("already exists"))) {
-                return true;
+            if (cause instanceof SQLException sqlException
+                    && UNIQUE_VIOLATION_SQL_STATE.equals(sqlException.getSQLState())) {
+                var message = sqlException.getMessage();
+                if (message != null) {
+                    var normalized = message.toLowerCase(Locale.ROOT);
+                    if (normalized.contains(TELEGRAM_USER_PRIMARY_KEY)) {
+                        return TELEGRAM_USER_PRIMARY_KEY;
+                    }
+                    if (normalized.contains(PLAYER_UNIQUE_CONSTRAINT)) {
+                        return PLAYER_UNIQUE_CONSTRAINT;
+                    }
+                }
             }
         }
-        return false;
+        return null;
+    }
+
+    private static String normalizeConstraintName(String name) {
+        if (name == null) {
+            return null;
+        }
+        return name.replace("\"", "").trim().toLowerCase(Locale.ROOT);
     }
 }

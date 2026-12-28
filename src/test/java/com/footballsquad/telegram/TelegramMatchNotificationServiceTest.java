@@ -6,13 +6,11 @@ import com.footballsquad.attendance.AttendanceStatus;
 import com.footballsquad.match.CreateMatchCommand;
 import com.footballsquad.match.Match;
 import com.footballsquad.match.MatchService;
+import com.footballsquad.match.MatchStatus;
 import com.footballsquad.telegram.internal.TelegramMatchChatService;
 import com.footballsquad.telegram.internal.TelegramMatchNotificationService;
 import com.footballsquad.telegram.internal.TelegramMessageSender;
 import com.footballsquad.telegram.internal.TelegramPlayerBindingService;
-import java.time.LocalDateTime;
-import java.util.List;
-import java.util.Locale;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
@@ -27,13 +25,21 @@ import org.telegram.telegrambots.meta.api.objects.replykeyboard.InlineKeyboardMa
 import org.telegram.telegrambots.meta.api.objects.replykeyboard.ReplyKeyboard;
 import org.telegram.telegrambots.meta.api.objects.replykeyboard.buttons.InlineKeyboardButton;
 
+import java.time.LocalDateTime;
+import java.util.List;
+import java.util.Locale;
+import java.util.Optional;
+import java.util.UUID;
+
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
@@ -110,6 +116,39 @@ class TelegramMatchNotificationServiceTest {
     }
 
     @Test
+    void shouldStillSendPollWhenPersistingPollMappingFails() {
+        var localMatchService = Mockito.mock(MatchService.class);
+        var localChatService = Mockito.mock(TelegramMatchChatService.class);
+        var localAttendanceService = Mockito.mock(AttendanceService.class);
+        var localBindingService = Mockito.mock(TelegramPlayerBindingService.class);
+        var localSender = Mockito.mock(TelegramMessageSender.class);
+        var service = new TelegramMatchNotificationService(
+                localMatchService,
+                localChatService,
+                localAttendanceService,
+                localBindingService,
+                messages);
+        var match = new Match(
+                UUID.randomUUID(),
+                SCHEDULED_AT,
+                "Поле 1",
+                10,
+                MatchStatus.SCHEDULED,
+                null);
+        when(localMatchService.findById(match.id())).thenReturn(Optional.of(match));
+        when(localSender.sendMessage(eq(CHAT_ID), any(), any(ReplyKeyboard.class)))
+                .thenReturn(POLL_MESSAGE_ID);
+        doThrow(new RuntimeException("mapping failed"))
+                .when(localChatService)
+                .upsertWithPollMessage(match.id(), CHAT_ID, POLL_MESSAGE_ID);
+
+        assertThatCode(() -> service.sendPoll(match.id(), CHAT_ID, localSender))
+                .doesNotThrowAnyException();
+
+        verify(localSender).sendMessage(eq(CHAT_ID), any(), any(ReplyKeyboard.class));
+    }
+
+    @Test
     void shouldNotSendPollForCancelledMatch() {
         var match = createMatch();
         matchService.cancel(match.id(), "rain");
@@ -122,7 +161,7 @@ class TelegramMatchNotificationServiceTest {
     @Test
     void shouldReturnNotRegisteredAndNotVoteWhenUnboundUserVotes() {
         var match = createMatch();
-        matchChatService.updatePollMessageId(match.id(), POLL_MESSAGE_ID);
+        matchChatService.upsertWithPollMessage(match.id(), CHAT_ID, POLL_MESSAGE_ID);
 
         var answer = notificationService.handleVoteCallback(
                 9999L, CHAT_ID, match.id(), "GOING");
@@ -136,7 +175,38 @@ class TelegramMatchNotificationServiceTest {
     void shouldRecordVoteAndUpdatePollMessageForBoundUser() {
         var playerId = bindingService.registerOrBind(USER_ID, "Ivan", "Petrov");
         var match = createMatch();
-        matchChatService.updatePollMessageId(match.id(), POLL_MESSAGE_ID);
+        matchChatService.upsertWithPollMessage(match.id(), CHAT_ID, POLL_MESSAGE_ID);
+
+        var answer = notificationService.handleVoteCallback(
+                USER_ID, CHAT_ID, match.id(), "GOING");
+
+        assertThat(answer).isNull();
+        var attendances = attendanceService.findByMatchId(match.id());
+        assertThat(attendances).hasSize(1);
+        assertThat(attendances.get(0).playerId()).isEqualTo(playerId);
+        assertThat(attendances.get(0).status()).isEqualTo(AttendanceStatus.GOING);
+
+        var textCaptor = ArgumentCaptor.forClass(String.class);
+        var markupCaptor = ArgumentCaptor.forClass(InlineKeyboardMarkup.class);
+        verify(sender).editMessageText(
+                eq(CHAT_ID),
+                eq(POLL_MESSAGE_ID),
+                textCaptor.capture(),
+                markupCaptor.capture());
+        assertThat(textCaptor.getValue()).isEqualTo(
+                msg("poll.results", DATE_TEXT, "Поле 1", "10", "1", "0", "0"));
+        assertThat(buttons(markupCaptor.getValue()))
+                .extracting(InlineKeyboardButton::getCallbackData)
+                .containsExactly(
+                        "attendance:vote:" + match.id() + ":GOING",
+                        "attendance:vote:" + match.id() + ":MAYBE",
+                        "attendance:vote:" + match.id() + ":NOT_GOING");
+    }
+
+    @Test
+    void shouldRecordVoteWithoutPollEditWhenMappingIsMissing() {
+        var playerId = bindingService.registerOrBind(USER_ID, "Ivan", "Petrov");
+        var match = createMatchWithoutMapping();
 
         var answer = notificationService.handleVoteCallback(
                 USER_ID, CHAT_ID, match.id(), "GOING");
@@ -153,7 +223,7 @@ class TelegramMatchNotificationServiceTest {
     void shouldReturnMatchCancelledWhenVotingOnCancelledMatch() {
         bindingService.registerOrBind(USER_ID, "Ivan", "Petrov");
         var match = createMatch();
-        matchChatService.updatePollMessageId(match.id(), POLL_MESSAGE_ID);
+        matchChatService.upsertWithPollMessage(match.id(), CHAT_ID, POLL_MESSAGE_ID);
         matchService.cancel(match.id(), "rain");
 
         var answer = notificationService.handleVoteCallback(
@@ -168,7 +238,7 @@ class TelegramMatchNotificationServiceTest {
     void shouldUpdateCountsAndKeepSingleVoteWhenUserRevotes() {
         var playerId = bindingService.registerOrBind(USER_ID, "Ivan", "Petrov");
         var match = createMatch();
-        matchChatService.updatePollMessageId(match.id(), POLL_MESSAGE_ID);
+        matchChatService.upsertWithPollMessage(match.id(), CHAT_ID, POLL_MESSAGE_ID);
 
         assertThat(notificationService.handleVoteCallback(
                 USER_ID, CHAT_ID, match.id(), "GOING")).isNull();
@@ -179,14 +249,22 @@ class TelegramMatchNotificationServiceTest {
         assertThat(attendances).hasSize(1);
         assertThat(attendances.get(0).playerId()).isEqualTo(playerId);
         assertThat(attendances.get(0).status()).isEqualTo(AttendanceStatus.MAYBE);
-        verifyNoInteractions(sender);
+
+        var textCaptor = ArgumentCaptor.forClass(String.class);
+        verify(sender, times(2)).editMessageText(
+                eq(CHAT_ID),
+                eq(POLL_MESSAGE_ID),
+                textCaptor.capture(),
+                any(InlineKeyboardMarkup.class));
+        assertThat(textCaptor.getAllValues()).containsExactly(
+                msg("poll.results", DATE_TEXT, "Поле 1", "10", "1", "0", "0"),
+                msg("poll.results", DATE_TEXT, "Поле 1", "10", "0", "1", "0"));
     }
 
     @Test
     void shouldSendReminderWithCurrentCounts() {
         bindingService.registerOrBind(USER_ID, "Ivan", "Petrov");
         var match = createMatch();
-        matchChatService.updatePollMessageId(match.id(), POLL_MESSAGE_ID);
         notificationService.handleVoteCallback(
                 USER_ID, CHAT_ID, match.id(), "GOING");
         verifyNoInteractions(sender);
@@ -218,6 +296,10 @@ class TelegramMatchNotificationServiceTest {
         var match = matchService.create(new CreateMatchCommand(SCHEDULED_AT, "Поле 1", 10));
         matchChatService.record(match.id(), CHAT_ID);
         return match;
+    }
+
+    private Match createMatchWithoutMapping() {
+        return matchService.create(new CreateMatchCommand(SCHEDULED_AT, "Поле 1", 10));
     }
 
     private String msg(String key, Object... args) {

@@ -450,6 +450,7 @@ class TelegramWizardTest {
         verify(matchService).create(new CreateMatchCommand(
                 LocalDateTime.of(today, TIME), "Поле 1", 10));
         verify(matchChatService).record(matchId, CHAT_ID);
+        verify(notificationService).sendPoll(matchId, CHAT_ID, sender);
         verify(sender).editMessageText(
                 eq(CHAT_ID),
                 eq(PROMPT_MESSAGE_ID),

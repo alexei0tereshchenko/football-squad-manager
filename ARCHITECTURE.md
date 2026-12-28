@@ -208,9 +208,12 @@ Telegram adapter:
   `CreateMatchCommand`, `Match`, `MatchStatus`) and later on other public domain module APIs; it
   must never reference any module's `internal` package.
 - Long polling and the `/start` and `/create_match` commands are implemented. Bot startup is
-  controlled by `telegram.bot.enabled` (default false; opt-in). The wizard bean and its cleanup
-  scheduler are opt-in with the same property; the scheduler uses a dedicated daemon executor rather
-  than global `@EnableScheduling`.
+  controlled by `telegram.bot.enabled` (default false; opt-in). The wizard bean is opt-in with the
+  same property. Telegram scheduling is gated by bot enabled: all schedulers and the
+  `@EnableScheduling` configuration require both `telegram.bot.enabled=true` and
+  `telegram.scheduling.enabled=true` (default true), so bot-disabled contexts create no scheduler
+  threads. The cleanup scheduler uses a dedicated daemon executor rather than global
+  `@EnableScheduling`.
 - `/create_match` without arguments starts an interactive wizard: inline date/time buttons, then text
   prompts for location and max players, followed by a confirmation/cancel keyboard before creating the
   match. Wizard state is in-memory, keyed by `(chatId, userId)`, with a 30-minute TTL. Concurrent updates

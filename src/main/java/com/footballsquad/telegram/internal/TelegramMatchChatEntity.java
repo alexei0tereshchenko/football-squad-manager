@@ -44,12 +44,19 @@ public class TelegramMatchChatEntity {
         return new TelegramMatchChatEntity(matchId, chatId, createdAt);
     }
 
-    void updateChatId(long chatId) {
-        this.chatId = chatId;
-    }
-
-    void updatePollMessageId(int pollMessageId) {
-        this.pollMessageId = pollMessageId;
+    static TelegramMatchChatEntity rehydrate(
+            UUID matchId,
+            long chatId,
+            Integer pollMessageId,
+            Instant reminderSentAt,
+            Instant createdAt) {
+        var entity = new TelegramMatchChatEntity(
+                Objects.requireNonNull(matchId, "matchId must not be null"),
+                chatId,
+                Objects.requireNonNull(createdAt, "createdAt must not be null"));
+        entity.pollMessageId = pollMessageId;
+        entity.reminderSentAt = reminderSentAt;
+        return entity;
     }
 
     void markReminderSent(Instant reminderSentAt) {

@@ -13,6 +13,8 @@ import com.footballsquad.match.MatchService;
 import com.footballsquad.match.MatchStatus;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.context.MessageSource;
 import org.springframework.stereotype.Service;
@@ -38,6 +40,9 @@ public class TelegramMatchNotificationService {
     private final AttendanceService attendanceService;
     private final TelegramPlayerBindingService bindingService;
     private final MessageSource messages;
+
+    @Autowired
+    private ObjectProvider<TelegramMessageSender> senderProvider;
 
     public TelegramMatchNotificationService(
             MatchService matchService,
@@ -74,7 +79,15 @@ public class TelegramMatchNotificationService {
                 locationText(match),
                 maxPlayersText(match));
         var messageId = sender.sendMessage(chatId, text, pollKeyboard(matchId));
-        chatService.updatePollMessageId(matchId, messageId);
+        try {
+            chatService.upsertWithPollMessage(matchId, chatId, messageId);
+        } catch (RuntimeException exception) {
+            log.warn(
+                    "Failed to persist Telegram poll message for match {} in chat {}",
+                    matchId,
+                    chatId,
+                    exception);
+        }
     }
 
     public String handleVoteCallback(
@@ -118,7 +131,50 @@ public class TelegramMatchNotificationService {
             return msg("poll.vote_failed");
         }
 
+        try {
+            updatePollMessage(chatId, matchId);
+        } catch (RuntimeException exception) {
+            log.warn("Failed to update attendance poll message for match {}", matchId, exception);
+        }
         return null;
+    }
+
+    private void updatePollMessage(long chatId, UUID matchId) {
+        var mapping = chatService.findByMatchId(matchId).orElse(null);
+        if (mapping == null) {
+            log.warn("Cannot update attendance poll for match {}: chat mapping not found", matchId);
+            return;
+        }
+        if (mapping.getPollMessageId() == null) {
+            log.warn("Cannot update attendance poll for match {}: poll message is not recorded",
+                    matchId);
+            return;
+        }
+        var sender = senderProvider == null ? null : senderProvider.getIfAvailable();
+        if (sender == null) {
+            log.warn("Cannot update attendance poll for match {}: Telegram sender unavailable",
+                    matchId);
+            return;
+        }
+        var match = matchService.findById(matchId).orElse(null);
+        if (match == null) {
+            log.warn("Cannot update attendance poll: match {} not found", matchId);
+            return;
+        }
+        var counts = loadCounts(matchId);
+        var text = msg(
+                "poll.results",
+                formatDate(match),
+                locationText(match),
+                maxPlayersText(match),
+                String.valueOf(counts.going()),
+                String.valueOf(counts.maybe()),
+                String.valueOf(counts.notGoing()));
+        sender.editMessageText(
+                chatId,
+                mapping.getPollMessageId(),
+                text,
+                pollKeyboard(matchId));
     }
 
     public void sendReminder(UUID matchId, long chatId, TelegramMessageSender sender) {

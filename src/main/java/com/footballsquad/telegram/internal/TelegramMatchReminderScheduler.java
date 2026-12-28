@@ -16,6 +16,7 @@ import java.time.LocalDateTime;
 import java.util.Objects;
 
 @Component
+@ConditionalOnProperty(name = "telegram.bot.enabled", havingValue = "true", matchIfMissing = false)
 @ConditionalOnProperty(name = "telegram.scheduling.enabled", havingValue = "true", matchIfMissing = true)
 public class TelegramMatchReminderScheduler {
 
