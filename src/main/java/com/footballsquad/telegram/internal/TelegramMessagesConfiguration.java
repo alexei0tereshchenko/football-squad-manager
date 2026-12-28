@@ -1,7 +1,6 @@
 package com.footballsquad.telegram.internal;
 
 import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean;
-import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.context.MessageSource;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
@@ -22,7 +21,6 @@ public class TelegramMessagesConfiguration {
     }
 
     @Bean
-    @ConditionalOnProperty(name = "telegram.bot.enabled", havingValue = "true", matchIfMissing = false)
     @ConditionalOnMissingBean(Clock.class)
     public Clock telegramClock() {
         return Clock.systemDefaultZone();

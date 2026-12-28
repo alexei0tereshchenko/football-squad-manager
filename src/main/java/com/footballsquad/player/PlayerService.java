@@ -9,7 +9,10 @@ import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionSynchronization;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 
+import java.util.List;
 import java.util.Locale;
+import java.util.Objects;
+import java.util.Optional;
 import java.util.UUID;
 
 @Service
@@ -53,6 +56,29 @@ public class PlayerService {
                 player.telegramUsername()
         ));
         return player;
+    }
+
+    @Transactional(readOnly = true)
+    public Optional<Player> findById(UUID id) {
+        Objects.requireNonNull(id, "id must not be null");
+        return playerRepository.findById(id).map(PlayerEntity::toPlayer);
+    }
+
+    /**
+     * Finds players whose first and last names match the supplied values.
+     * Inputs are trimmed and compared case-insensitively against the stored names,
+     * which are also trimmed.
+     */
+    @Transactional(readOnly = true)
+    public List<Player> findAllByFullName(String firstName, String lastName) {
+        Objects.requireNonNull(firstName, "firstName must not be null");
+        Objects.requireNonNull(lastName, "lastName must not be null");
+        return playerRepository.findByFirstNameAndLastName(
+                        firstName.trim(),
+                        lastName.trim()
+                ).stream()
+                .map(PlayerEntity::toPlayer)
+                .toList();
     }
 
     private void publishAfterCommit(PlayerCreatedEvent event) {

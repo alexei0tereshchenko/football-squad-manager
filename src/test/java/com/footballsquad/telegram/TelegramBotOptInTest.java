@@ -5,6 +5,8 @@ import com.footballsquad.match.MatchService;
 import com.footballsquad.telegram.internal.TelegramAuthorization;
 import com.footballsquad.telegram.internal.TelegramBot;
 import com.footballsquad.telegram.internal.TelegramDraftCleanupScheduler;
+import com.footballsquad.telegram.internal.TelegramMatchChatService;
+import com.footballsquad.telegram.internal.TelegramMatchNotificationService;
 import com.footballsquad.telegram.internal.TelegramWizard;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -33,6 +35,9 @@ class TelegramBotOptInTest {
             .withUserConfiguration(WizardConfiguration.class)
             .withInitializer(context -> context.getBeanFactory().registerSingleton(
                     "matchService", mock(MatchService.class)))
+            .withBean(TelegramMatchChatService.class, () -> mock(TelegramMatchChatService.class))
+            .withBean(TelegramMatchNotificationService.class,
+                    () -> mock(TelegramMatchNotificationService.class))
             .withBean("telegramMessageSource", MessageSource.class, () -> mock(MessageSource.class))
             .withBean(Clock.class, Clock::systemUTC);
 

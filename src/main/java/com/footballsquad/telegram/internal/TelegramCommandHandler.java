@@ -2,6 +2,7 @@ package com.footballsquad.telegram.internal;
 
 import com.footballsquad.match.CreateMatchCommand;
 import com.footballsquad.match.MatchService;
+import com.footballsquad.player.PlayerService;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Qualifier;
@@ -15,6 +16,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.UUID;
 
 @Service
 public class TelegramCommandHandler {
@@ -22,24 +24,34 @@ public class TelegramCommandHandler {
     private static final Logger log = LoggerFactory.getLogger(TelegramCommandHandler.class);
 
     private final MatchService matchService;
+    private final PlayerService playerService;
+    private final TelegramPlayerBindingService bindingService;
     private final MessageSource messages;
     private final String botUsername;
 
     public TelegramCommandHandler(
             MatchService matchService,
+            PlayerService playerService,
+            TelegramPlayerBindingService bindingService,
             @Qualifier("telegramMessageSource") MessageSource messages,
             @Value("${telegram.bot.username:}") String botUsername) {
         this.matchService = Objects.requireNonNull(matchService, "matchService must not be null");
+        this.playerService = Objects.requireNonNull(playerService, "playerService must not be null");
+        this.bindingService = Objects.requireNonNull(bindingService, "bindingService must not be null");
         this.messages = Objects.requireNonNull(messages, "messages must not be null");
         this.botUsername = TelegramCommandParser.normalizeBotUsername(botUsername);
     }
 
     public Optional<String> handle(String commandText, long chatId) {
+        return handle(commandText, chatId, chatId);
+    }
+
+    public Optional<String> handle(String commandText, long chatId, long userId) {
         if (commandText == null || commandText.isBlank()) {
             return Optional.empty();
         }
 
-        log.debug("Telegram command in chat {}: {}", chatId, commandText);
+        log.debug("Telegram command in chat {} from user {}: {}", chatId, userId, commandText);
 
         var parsed = TelegramCommandParser.parse(commandText, botUsername);
         if (parsed.isEmpty()) {
@@ -49,6 +61,8 @@ public class TelegramCommandHandler {
         return switch (parsed.get().name()) {
             case "/start" -> Optional.of(msg("start.welcome"));
             case "/create_match" -> Optional.of(handleCreateMatch(parsed.get().args()));
+            case "/register" -> Optional.of(handleRegister(userId, parsed.get().args()));
+            case "/whoami" -> Optional.of(handleWhoami(userId));
             default -> Optional.empty();
         };
     }
@@ -77,6 +91,79 @@ public class TelegramCommandHandler {
             log.warn("Failed to create match from create_match command: {}", ex.getMessage());
             return msg("create_match.failed");
         }
+    }
+
+    private String handleRegister(long userId, String arguments) {
+        var boundPlayerId = bindingService.findPlayerId(userId);
+        if (boundPlayerId.isPresent()) {
+            return formatAlreadyBound(boundPlayerId.get());
+        }
+
+        var nameParts = parseRegisterArguments(arguments);
+        if (nameParts.isEmpty()) {
+            return msg("register.usage");
+        }
+
+        var firstName = nameParts.get().get(0);
+        var lastName = nameParts.get().get(1);
+        try {
+            bindingService.registerOrBind(userId, firstName, lastName);
+            return msg("register.success", firstName, lastName);
+        } catch (AmbiguousPlayerNameException ex) {
+            log.warn(
+                    "Ambiguous player name during Telegram registration for user {}: {} {} ({} matches)",
+                    userId, firstName, lastName, ex.count());
+            return msg("register.ambiguous", ex.count());
+        } catch (PlayerAlreadyBoundException ex) {
+            log.warn(
+                    "Player {} is already bound to another Telegram user during registration for user {}",
+                    ex.playerId(), userId);
+            return msg("register.player_already_bound");
+        } catch (RuntimeException ex) {
+            log.warn(
+                    "Failed to register Telegram user {} as {} {}",
+                    userId, firstName, lastName, ex);
+            return msg("register.failed");
+        }
+    }
+
+    private String handleWhoami(long userId) {
+        var boundPlayerId = bindingService.findPlayerId(userId);
+        if (boundPlayerId.isEmpty()) {
+            return msg("whoami.not_bound");
+        }
+
+        return playerService.findById(boundPlayerId.get())
+                .map(player -> msg("whoami.bound", player.firstName(), player.lastName()))
+                .orElseGet(() -> {
+                    log.warn(
+                            "Telegram user {} is bound to missing player {}",
+                            userId, boundPlayerId.get());
+                    return msg("whoami.not_bound");
+                });
+    }
+
+    private String formatAlreadyBound(UUID playerId) {
+        return playerService.findById(playerId)
+                .map(player -> msg(
+                        "register.already_bound",
+                        player.firstName(),
+                        player.lastName()))
+                .orElseGet(() -> {
+                    log.warn("Telegram binding references missing player {}", playerId);
+                    return msg("register.failed");
+                });
+    }
+
+    private static Optional<List<String>> parseRegisterArguments(String arguments) {
+        if (arguments == null || arguments.isBlank()) {
+            return Optional.empty();
+        }
+        var parts = arguments.trim().split("\\s+");
+        if (parts.length != 2) {
+            return Optional.empty();
+        }
+        return Optional.of(List.of(parts[0], parts[1]));
     }
 
     /**

@@ -17,6 +17,7 @@ import java.util.concurrent.TimeUnit;
 
 @Component
 @ConditionalOnProperty(name = "telegram.bot.enabled", havingValue = "true", matchIfMissing = false)
+@ConditionalOnProperty(name = "telegram.scheduling.enabled", havingValue = "true", matchIfMissing = true)
 public class TelegramDraftCleanupScheduler {
 
     private static final Logger log = LoggerFactory.getLogger(TelegramDraftCleanupScheduler.class);

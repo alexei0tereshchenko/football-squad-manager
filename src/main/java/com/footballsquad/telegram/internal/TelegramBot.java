@@ -25,6 +25,7 @@ import org.telegram.telegrambots.meta.generics.TelegramClient;
 
 import java.util.List;
 import java.util.Objects;
+import java.util.UUID;
 
 @Component
 @ConditionalOnProperty(name = "telegram.bot.enabled", havingValue = "true", matchIfMissing = false)
@@ -35,6 +36,7 @@ public class TelegramBot implements SpringLongPollingBot, LongPollingUpdateConsu
     private final TelegramCommandHandler commandHandler;
     private final TelegramAuthorization authorization;
     private final TelegramWizard wizard;
+    private final TelegramMatchNotificationService notificationService;
     private final MessageSource messages;
     private final String botToken;
     private final String botUsername;
@@ -46,12 +48,15 @@ public class TelegramBot implements SpringLongPollingBot, LongPollingUpdateConsu
             TelegramCommandHandler commandHandler,
             TelegramAuthorization authorization,
             TelegramWizard wizard,
+            TelegramMatchNotificationService notificationService,
             @Qualifier("telegramMessageSource") MessageSource messages,
             @Value("${telegram.bot.token:}") String botToken,
             @Value("${telegram.bot.username:}") String botUsername) {
         this.commandHandler = Objects.requireNonNull(commandHandler, "commandHandler must not be null");
         this.authorization = Objects.requireNonNull(authorization, "authorization must not be null");
         this.wizard = Objects.requireNonNull(wizard, "wizard must not be null");
+        this.notificationService = Objects.requireNonNull(
+                notificationService, "notificationService must not be null");
         this.messages = Objects.requireNonNull(messages, "messages must not be null");
         this.botToken = botToken;
         this.botUsername = TelegramCommandParser.normalizeBotUsername(botUsername);
@@ -132,11 +137,11 @@ public class TelegramBot implements SpringLongPollingBot, LongPollingUpdateConsu
                     if ("/create_match".equals(name) && command.args().isBlank()) {
                         wizard.start(userId, chatId, message.getMessageId(), this);
                     } else {
-                        delegateToCommandHandler(text, chatId);
+                        delegateToCommandHandler(text, chatId, userId);
                     }
                     return;
                 }
-                delegateToCommandHandler(text, chatId);
+                delegateToCommandHandler(text, chatId, userId);
                 return;
             }
             if (text.startsWith("/")) {
@@ -151,8 +156,8 @@ public class TelegramBot implements SpringLongPollingBot, LongPollingUpdateConsu
         }
     }
 
-    private void delegateToCommandHandler(String text, long chatId) {
-        commandHandler.handle(text, chatId).ifPresent(reply -> {
+    private void delegateToCommandHandler(String text, long chatId, long userId) {
+        commandHandler.handle(text, chatId, userId).ifPresent(reply -> {
             try {
                 sendMessage(chatId, reply);
             } catch (Exception exception) {
@@ -185,11 +190,23 @@ public class TelegramBot implements SpringLongPollingBot, LongPollingUpdateConsu
             return;
         }
 
+        String answerText = null;
+        var data = callbackQuery.getData();
+        boolean isAttendanceVote = data != null && data.startsWith("attendance:vote:");
         try {
-            wizard.handleCallback(userId, chatId, callbackQuery.getData(), this);
+            if (isAttendanceVote) {
+                answerText = handleAttendanceVoteCallback(userId, chatId, data);
+            } else if (data != null && data.startsWith("wizard:")) {
+                wizard.handleCallback(userId, chatId, data, this);
+            } else {
+                log.debug("Ignoring unsupported Telegram callback data: {}", data);
+            }
         } catch (Exception ex) {
             log.error("Failed to process Telegram callback query", ex);
-            if (authorization.isAllowed(chatId, userId)) {
+            if (isAttendanceVote) {
+                answerText = messages.getMessage(
+                        "telegram.internal_error", null, TelegramLocale.TELEGRAM_LOCALE);
+            } else if (authorization.isAllowed(chatId, userId)) {
                 try {
                     sendMessage(
                             chatId,
@@ -201,8 +218,26 @@ public class TelegramBot implements SpringLongPollingBot, LongPollingUpdateConsu
                 }
             }
         } finally {
-            answerCallbackQuery(callbackQueryId, null);
+            answerCallbackQuery(callbackQueryId, answerText);
         }
+    }
+
+    private String handleAttendanceVoteCallback(long userId, long chatId, String data) {
+        var parts = data.split(":", 4);
+        if (parts.length != 4) {
+            log.warn("Ignoring malformed attendance vote callback data: {}", data);
+            return messages.getMessage(
+                    "poll.vote_failed", null, TelegramLocale.TELEGRAM_LOCALE);
+        }
+        UUID matchId;
+        try {
+            matchId = UUID.fromString(parts[2]);
+        } catch (IllegalArgumentException exception) {
+            log.warn("Ignoring attendance vote callback with invalid match id: {}", data);
+            return messages.getMessage(
+                    "poll.vote_failed", null, TelegramLocale.TELEGRAM_LOCALE);
+        }
+        return notificationService.handleVoteCallback(userId, chatId, matchId, parts[3]);
     }
 
     private void sendInternalErrorReply(Update update) {
